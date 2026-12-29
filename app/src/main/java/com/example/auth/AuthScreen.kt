@@ -53,7 +53,6 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
 import com.example.data.RobotState
 import com.example.ui.components.Robot3DAvatar
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
@@ -79,6 +78,16 @@ private tailrec fun Context?.findActivity(): Activity? =
     else -> null
   }
 
+private fun resolveWebClientId(context: Context): String? {
+  val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+  if (resId == 0) return null
+  return try {
+    context.getString(resId).takeIf { it.isNotBlank() }
+  } catch (_: Exception) {
+    null
+  }
+}
+
 fun attemptAutoSignIn(
   context: Context,
   credentialManager: CredentialManager,
@@ -97,12 +106,11 @@ fun attemptAutoSignIn(
         return
       }
   val clientId =
-    try {
-      context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
-      onUnauthenticated()
-      return
-    }
+    resolveWebClientId(context)
+      ?: run {
+        onUnauthenticated()
+        return
+      }
   val googleIdOption =
     GetGoogleIdOption.Builder()
       .setFilterByAuthorizedAccounts(true)
@@ -146,12 +154,11 @@ fun onGoogleSignInClicked(
         return
       }
   val clientId =
-    try {
-      context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
-      onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
-      return
-    }
+    resolveWebClientId(context)
+      ?: run {
+        onAuthError("Google Sign-In configuration missing: google-services.json not bundled in this build.")
+        return
+      }
   val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
   val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
 
@@ -206,16 +213,29 @@ fun signOut(
 fun AuthScreen(
   onAuthSuccess: () -> Unit,
   modifier: Modifier = Modifier,
+  firebaseConfigured: Boolean = true,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val credentialManager = remember(context) { CredentialManager.create(context) }
 
   var isLoading by remember { mutableStateOf(false) }
-  var isCheckingAutoSignIn by remember { mutableStateOf(true) }
-  var errorText by remember { mutableStateOf<String?>(null) }
+  var isCheckingAutoSignIn by remember(firebaseConfigured) { mutableStateOf(firebaseConfigured) }
+  var errorText by remember(firebaseConfigured) {
+    mutableStateOf(
+      if (firebaseConfigured) {
+        null
+      } else {
+        "Firebase configuration (google-services.json) is missing in this build. Export the APK from AI Studio or add GOOGLE_SERVICES_JSON_BASE64 secret in GitHub."
+      }
+    )
+  }
 
-  LaunchedEffect(Unit) {
+  LaunchedEffect(firebaseConfigured) {
+    if (!firebaseConfigured) {
+      isCheckingAutoSignIn = false
+      return@LaunchedEffect
+    }
     attemptAutoSignIn(
       context = context,
       credentialManager = credentialManager,
@@ -341,7 +361,7 @@ fun AuthScreen(
             onAuthCancelled = { isLoading = false },
           )
         },
-        enabled = !isLoading && !isCheckingAutoSignIn,
+        enabled = firebaseConfigured && !isLoading && !isCheckingAutoSignIn,
         modifier = Modifier.fillMaxWidth().height(54.dp).testTag("google_sign_in_button"),
       ) {
         if (isLoading || isCheckingAutoSignIn) {

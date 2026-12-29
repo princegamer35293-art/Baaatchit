@@ -72,7 +72,18 @@ jobs:
           ls -la "$ANDROID_SDK_DIR/build-tools" || true
 
       - name: Prepare signing keystore & environment
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
+          # Clean up stale legacy files if left behind by incremental sync
+          rm -f app/src/main/java/com/example/data/TutorRepository.kt \
+                app/src/main/java/com/example/data/local/PhrasebookDatabase.kt
+          rmdir app/src/main/java/com/example/data/local 2>/dev/null || true
+
+          if [ ! -f app/google-services.json ] && [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
+          fi
+
           if [ -f debug.keystore.base64 ]; then
             tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
           fi

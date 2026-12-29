@@ -40,6 +40,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -58,6 +59,7 @@ import com.example.ui.screens.PhrasebookScreen
 import com.example.ui.screens.TalkScreen
 import com.example.ui.theme.RoboTutorTheme
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 
@@ -122,6 +124,15 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AppContent(container: RoboTutorContainer) {
+  val context = LocalContext.current
+  val firebaseReady = remember(context) {
+    FirebaseApp.getApps(context).isNotEmpty() || FirebaseApp.initializeApp(context) != null
+  }
+  if (!firebaseReady) {
+    AuthScreen(onAuthSuccess = {}, firebaseConfigured = false)
+    return
+  }
+
   var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
 
   DisposableEffect(Unit) {
