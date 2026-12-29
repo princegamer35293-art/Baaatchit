@@ -6,17 +6,21 @@ import android.content.ContextWrapper
 import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -47,6 +51,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.data.RobotState
@@ -166,6 +171,9 @@ fun onGoogleSignInClicked(
     } catch (e: NoCredentialException) {
       Log.w(TAG, "No Google credential available on device: ${e.message}", e)
       onAuthError("No Google account found on this device. Add a Google account in device Settings and try again.")
+    } catch (e: GetCredentialProviderConfigurationException) {
+      Log.w(TAG, "Credential provider unavailable: ${e.message}", e)
+      onAuthError("Google Play Services is needed to sign in. Please update Google Play Services and try again.")
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -220,7 +228,7 @@ fun AuthScreen(
     )
   }
 
-  Box(
+  BoxWithConstraints(
     modifier =
       modifier.fillMaxSize()
         .background(
@@ -232,19 +240,29 @@ fun AuthScreen(
             )
           )
         )
-        .padding(24.dp),
-    contentAlignment = Alignment.Center,
+        .safeDrawingPadding()
   ) {
+    val viewportHeight = maxHeight
+    val compactHeight = maxHeight < 640.dp
     Column(
-      modifier = Modifier.fillMaxWidth().widthIn(max = 440.dp),
+      modifier =
+        Modifier.fillMaxWidth()
+          .verticalScroll(rememberScrollState())
+          .heightIn(min = viewportHeight)
+          .padding(horizontal = 24.dp, vertical = 20.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(18.dp),
+      verticalArrangement = Arrangement.Center,
     ) {
-      Robot3DAvatar(
-        robotState = RobotState.IDLE,
-        voiceAmplitude = 0.2f,
-        modifier = Modifier.size(190.dp),
-      )
+      Column(
+        modifier = Modifier.fillMaxWidth().widthIn(max = 440.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (compactHeight) 12.dp else 18.dp),
+      ) {
+        Robot3DAvatar(
+          robotState = RobotState.IDLE,
+          voiceAmplitude = 0.2f,
+          modifier = Modifier.size(if (compactHeight) 140.dp else 190.dp),
+        )
 
       Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -341,6 +359,7 @@ fun AuthScreen(
             fontWeight = FontWeight.SemiBold,
           )
         }
+      }
       }
     }
   }

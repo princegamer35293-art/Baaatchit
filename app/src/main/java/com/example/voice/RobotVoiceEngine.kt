@@ -35,6 +35,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,15 +61,24 @@ class RobotVoiceEngine(private val context: Context) {
   private val mainHandler = Handler(Looper.getMainLooper())
   private val audioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-  private var tts: TextToSpeech? = null
-  private var ttsReady = false
-  private var speechRecognizer: SpeechRecognizer? = null
-  private var activePlaybackJob: Job? = null
-  private var activeRecordingJob: Job? = null
+  private data class PendingTtsRequest(
+    val text: String,
+    val speechRate: Float,
+    val preferFemaleVoice: Boolean,
+    val onDone: (() -> Unit)?,
+  )
+
+  @Volatile private var tts: TextToSpeech? = null
+  @Volatile private var ttsReady = false
+  @Volatile private var ttsInitFailed = false
+  @Volatile private var pendingTtsRequest: PendingTtsRequest? = null
+  @Volatile private var speechRecognizer: SpeechRecognizer? = null
+  @Volatile private var activePlaybackJob: Job? = null
+  @Volatile private var activeRecordingJob: Job? = null
   @Volatile private var forceFinishRecording = false
   @Volatile private var cancelRecordingDiscard = false
-  private var activeAudioTrack: AudioTrack? = null
-  private var activeMediaPlayer: MediaPlayer? = null
+  @Volatile private var activeAudioTrack: AudioTrack? = null
+  @Volatile private var activeMediaPlayer: MediaPlayer? = null
   private var ttsPulseJob: Job? = null
 
   private var onFinalSpeechResult: ((String) -> Unit)? = null
@@ -111,74 +121,111 @@ class RobotVoiceEngine(private val context: Context) {
   @Volatile private var activeTtsWordOpenness: Float = 0f
 
   private fun initFallbackTts() {
-    tts =
-      TextToSpeech(context.applicationContext) { status ->
-        if (status == TextToSpeech.SUCCESS) {
-          val engine = tts ?: return@TextToSpeech
-          val usResult = engine.setLanguage(Locale.US)
-          if (
-            usResult == TextToSpeech.LANG_MISSING_DATA ||
-              usResult == TextToSpeech.LANG_NOT_SUPPORTED
-          ) {
-            engine.setLanguage(Locale.ENGLISH)
-          }
-          selectBestEnglishVoice(engine)
-          engine.setPitch(1.0f)
-          engine.setOnUtteranceProgressListener(
-            object : UtteranceProgressListener() {
-              override fun onStart(utteranceId: String?) {
-                _isSpeaking.value = true
-                startTtsLipSyncPulse(currentFallbackUtteranceText)
+    ttsInitFailed = false
+    try {
+      tts =
+        TextToSpeech(context.applicationContext) { status ->
+          mainHandler.post {
+            if (status == TextToSpeech.SUCCESS) {
+              val engine = tts ?: return@post
+              val usResult = engine.setLanguage(Locale.US)
+              if (
+                usResult == TextToSpeech.LANG_MISSING_DATA ||
+                  usResult == TextToSpeech.LANG_NOT_SUPPORTED
+              ) {
+                engine.setLanguage(Locale.ENGLISH)
               }
+              selectBestEnglishVoice(engine)
+              engine.setPitch(1.0f)
+              engine.setOnUtteranceProgressListener(
+                object : UtteranceProgressListener() {
+                  override fun onStart(utteranceId: String?) {
+                    _isSpeaking.value = true
+                    startTtsLipSyncPulse(currentFallbackUtteranceText)
+                  }
 
-              override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
-                val text = currentFallbackUtteranceText
-                if (start in 0 until text.length && end > start) {
-                  val word = text.substring(start, end.coerceAtMost(text.length)).lowercase(Locale.US)
-                  val vowels = word.count { it in "aeiouy" }
-                  val openness =
-                    if (word.all { !it.isLetterOrDigit() }) 0.08f
-                    else (0.38f + (vowels.toFloat() / word.length.coerceAtLeast(1)) * 0.62f).coerceIn(0.32f, 0.96f)
-                  activeTtsWordOpenness = openness
+                  override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                    val text = currentFallbackUtteranceText
+                    if (start in 0 until text.length && end > start) {
+                      val word =
+                        text.substring(start, end.coerceAtMost(text.length)).lowercase(Locale.US)
+                      val vowels = word.count { it in "aeiouy" }
+                      val openness =
+                        if (word.all { !it.isLetterOrDigit() }) 0.08f
+                        else (0.38f + (vowels.toFloat() / word.length.coerceAtLeast(1)) * 0.62f)
+                          .coerceIn(0.32f, 0.96f)
+                      activeTtsWordOpenness = openness
+                    }
+                  }
+
+                  override fun onDone(utteranceId: String?) {
+                    stopTtsLipSyncPulse()
+                    activeTtsWordOpenness = 0f
+                    _isSpeaking.value = false
+                    _voiceAmplitude.value = 0f
+                    mainHandler.post {
+                      val cb = onPlaybackCompleted
+                      onPlaybackCompleted = null
+                      cb?.invoke()
+                    }
+                  }
+
+                  @Deprecated("Deprecated in Java")
+                  override fun onError(utteranceId: String?) {
+                    stopTtsLipSyncPulse()
+                    activeTtsWordOpenness = 0f
+                    _isSpeaking.value = false
+                    _voiceAmplitude.value = 0f
+                    mainHandler.post {
+                      val cb = onPlaybackCompleted
+                      onPlaybackCompleted = null
+                      cb?.invoke()
+                    }
+                  }
+
+                  override fun onError(utteranceId: String?, errorCode: Int) {
+                    stopTtsLipSyncPulse()
+                    activeTtsWordOpenness = 0f
+                    _isSpeaking.value = false
+                    _voiceAmplitude.value = 0f
+                    mainHandler.post {
+                      val cb = onPlaybackCompleted
+                      onPlaybackCompleted = null
+                      cb?.invoke()
+                    }
+                  }
                 }
+              )
+              ttsReady = true
+              ttsInitFailed = false
+              val pending = pendingTtsRequest
+              pendingTtsRequest = null
+              if (pending != null) {
+                speakFallbackTts(
+                  text = pending.text,
+                  speechRate = pending.speechRate,
+                  preferFemaleVoice = pending.preferFemaleVoice,
+                  onDone = pending.onDone,
+                )
               }
-
-              override fun onDone(utteranceId: String?) {
-                stopTtsLipSyncPulse()
-                activeTtsWordOpenness = 0f
+            } else {
+              Log.w(TAG, "Device TTS init status=$status")
+              ttsReady = false
+              ttsInitFailed = true
+              val pending = pendingTtsRequest
+              pendingTtsRequest = null
+              if (pending != null) {
                 _isSpeaking.value = false
-                _voiceAmplitude.value = 0f
-                mainHandler.post {
-                  val cb = onPlaybackCompleted
-                  onPlaybackCompleted = null
-                  cb?.invoke()
-                }
-              }
-
-              @Deprecated("Deprecated in Java")
-              override fun onError(utteranceId: String?) {
-                stopTtsLipSyncPulse()
-                activeTtsWordOpenness = 0f
-                _isSpeaking.value = false
-                _voiceAmplitude.value = 0f
-                mainHandler.post { onPlaybackCompleted = null }
-              }
-
-              override fun onError(utteranceId: String?, errorCode: Int) {
-                stopTtsLipSyncPulse()
-                activeTtsWordOpenness = 0f
-                _isSpeaking.value = false
-                _voiceAmplitude.value = 0f
-                mainHandler.post { onPlaybackCompleted = null }
+                pending.onDone?.invoke()
               }
             }
-          )
-          ttsReady = true
-        } else {
-          Log.w(TAG, "Device TTS init status=$status")
-          ttsReady = false
+          }
         }
-      }
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed creating TextToSpeech instance", e)
+      ttsReady = false
+      ttsInitFailed = true
+    }
   }
 
   private fun selectBestEnglishVoice(engine: TextToSpeech, preferFemale: Boolean = true) {
@@ -228,6 +275,7 @@ class RobotVoiceEngine(private val context: Context) {
     audio: SynthesizedAudio,
     speechRate: Float = 1.0f,
     onDone: (() -> Unit)? = null,
+    onAudioPlaybackFailed: (() -> Unit)? = null,
   ) {
     mainHandler.post {
       stopListeningInternal(discard = true)
@@ -262,7 +310,11 @@ class RobotVoiceEngine(private val context: Context) {
             withContext(Dispatchers.Main) {
               val cb = onPlaybackCompleted
               onPlaybackCompleted = null
-              cb?.invoke()
+              if (onAudioPlaybackFailed != null) {
+                onAudioPlaybackFailed()
+              } else {
+                cb?.invoke()
+              }
             }
           }
         }
@@ -326,6 +378,9 @@ class RobotVoiceEngine(private val context: Context) {
         AudioFormat.CHANNEL_OUT_MONO,
         AudioFormat.ENCODING_PCM_16BIT,
       )
+    if (minBuffer <= 0) {
+      throw IllegalStateException("AudioTrack invalid minBuffer=$minBuffer for rate=$sampleRate")
+    }
     val bufferSize = maxOf(minBuffer, 4096)
 
     val track =
@@ -341,6 +396,13 @@ class RobotVoiceEngine(private val context: Context) {
         .setBufferSizeInBytes(bufferSize)
         .setTransferMode(AudioTrack.MODE_STREAM)
         .build()
+
+    if (track.state != AudioTrack.STATE_INITIALIZED) {
+      try {
+        track.release()
+      } catch (_: Exception) {}
+      throw IllegalStateException("AudioTrack failed to initialize for sampleRate=$sampleRate")
+    }
 
     val clampedSpeed = speechRate.coerceIn(0.78f, 1.25f)
     if (kotlin.math.abs(clampedSpeed - 1.0f) > 0.02f) {
@@ -364,7 +426,7 @@ class RobotVoiceEngine(private val context: Context) {
           while (isActive && activePlaybackJob?.isCancelled != true) {
             val playedFrames =
               try {
-                track.playbackHeadPosition.toLong().coerceAtLeast(0L)
+                track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
               } catch (_: Exception) {
                 break
               }
@@ -407,16 +469,22 @@ class RobotVoiceEngine(private val context: Context) {
       while (
         currentCoroutineContext().isActive &&
           activePlaybackJob?.isCancelled != true &&
-          track.playbackHeadPosition.toLong() < totalFramesWritten &&
+          (track.playbackHeadPosition.toLong() and 0xFFFFFFFFL) < totalFramesWritten &&
           drainWaitMs < 2400L
       ) {
         delay(24)
         drainWaitMs += 24
       }
     } finally {
-      lipSyncJob?.cancel()
       try {
-        track.stop()
+        lipSyncJob?.cancelAndJoin()
+      } catch (_: Exception) {
+        lipSyncJob?.cancel()
+      }
+      try {
+        if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+          track.stop()
+        }
       } catch (_: Exception) {}
       try {
         track.release()
@@ -484,23 +552,27 @@ class RobotVoiceEngine(private val context: Context) {
         }
       }
       player.start()
-      while (
-        currentCoroutineContext().isActive &&
-          player.isPlaying &&
-          activePlaybackJob?.isCancelled != true
-      ) {
+      while (currentCoroutineContext().isActive && activePlaybackJob?.isCancelled != true) {
+        val stillPlaying =
+          try {
+            player.isPlaying
+          } catch (_: Exception) {
+            false
+          }
+        if (!stillPlaying) break
         delay(50)
       }
     } finally {
       stopTtsLipSyncPulse()
       try {
-        player.stop()
+        if (player.isPlaying) player.stop()
       } catch (_: Exception) {}
       try {
         player.release()
       } catch (_: Exception) {}
       if (activeMediaPlayer === player) activeMediaPlayer = null
       tempFile.delete()
+      _voiceAmplitude.value = 0f
     }
   }
 
@@ -544,12 +616,21 @@ class RobotVoiceEngine(private val context: Context) {
         onDone?.invoke()
         return@post
       }
+      if (tts == null && !ttsInitFailed) {
+        initFallbackTts()
+      }
       val engine = tts
       if (!ttsReady || engine == null) {
-        _isSpeaking.value = false
-        onDone?.invoke()
+        if (!ttsInitFailed) {
+          pendingTtsRequest = PendingTtsRequest(cleanText, speechRate, preferFemaleVoice, onDone)
+          _isSpeaking.value = true
+        } else {
+          _isSpeaking.value = false
+          onDone?.invoke()
+        }
         return@post
       }
+      pendingTtsRequest = null
       selectBestEnglishVoice(engine, preferFemale = preferFemaleVoice)
       engine.setPitch(if (preferFemaleVoice) 1.04f else 0.92f)
       currentFallbackUtteranceText = cleanText
@@ -733,17 +814,31 @@ class RobotVoiceEngine(private val context: Context) {
     var peakRms = 0f
     var hasDetectedSpeech = false
     var silenceAfterSpeechMs = 0L
+    var readErrorCount = 0
     val startMs = System.currentTimeMillis()
     var lastFrameMs = startMs
 
     try {
       recorder.startRecording()
+      if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+        return false
+      }
       while (currentCoroutineContext().isActive && !cancelRecordingDiscard) {
         val read = recorder.read(pcmBuffer, 0, pcmBuffer.size)
         val now = System.currentTimeMillis()
         val elapsed = now - startMs
         val delta = (now - lastFrameMs).coerceIn(1L, 120L)
         lastFrameMs = now
+
+        if (read < 0) {
+          readErrorCount++
+          if (readErrorCount >= 3) {
+            if (output.size() == 0) return false
+            break
+          }
+          continue
+        }
+        readErrorCount = 0
 
         if (read > 1) {
           output.write(pcmBuffer, 0, read)
@@ -781,7 +876,9 @@ class RobotVoiceEngine(private val context: Context) {
       return false
     } finally {
       try {
-        recorder.stop()
+        if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+          recorder.stop()
+        }
       } catch (_: Exception) {}
       try {
         recorder.release()
@@ -877,7 +974,13 @@ class RobotVoiceEngine(private val context: Context) {
     _partialTranscript.value = ""
     _voiceAmplitude.value = 0.14f
 
-    ensureRecognizerCreated()
+    if (!ensureRecognizerCreated()) {
+      _isListening.value = false
+      _speechRecognitionAvailable.value = false
+      _voiceAmplitude.value = 0f
+      onError(-1, "Voice recognition is not available on this device. You can type below!")
+      return
+    }
 
     val intent =
       Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -901,6 +1004,7 @@ class RobotVoiceEngine(private val context: Context) {
   }
 
   private fun stopSpeakingInternal() {
+    pendingTtsRequest = null
     onPlaybackCompleted = null
     activePlaybackJob?.cancel()
     activePlaybackJob = null
@@ -910,9 +1014,13 @@ class RobotVoiceEngine(private val context: Context) {
       activeAudioTrack?.flush()
     } catch (_: Exception) {}
     try {
-      activeMediaPlayer?.stop()
+      if (activeMediaPlayer?.isPlaying == true) {
+        activeMediaPlayer?.stop()
+      }
     } catch (_: Exception) {}
-    tts?.stop()
+    try {
+      tts?.stop()
+    } catch (_: Exception) {}
     _isSpeaking.value = false
     _voiceAmplitude.value = 0f
   }
@@ -936,9 +1044,15 @@ class RobotVoiceEngine(private val context: Context) {
     _voiceAmplitude.value = 0f
   }
 
-  private fun ensureRecognizerCreated() {
-    if (speechRecognizer != null) return
-    val recognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+  private fun ensureRecognizerCreated(): Boolean {
+    if (speechRecognizer != null) return true
+    val recognizer =
+      try {
+        SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+      } catch (e: Exception) {
+        Log.w(TAG, "SpeechRecognizer creation failed", e)
+        return false
+      }
     recognizer.setRecognitionListener(
       object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
@@ -1018,6 +1132,17 @@ class RobotVoiceEngine(private val context: Context) {
       }
     )
     speechRecognizer = recognizer
+    return true
+  }
+
+  /** Stops active speech/recording cleanly on account sign-out without shutting down TTS engine. */
+  fun resetSession() {
+    mainHandler.post {
+      stopSpeakingInternal()
+      stopListeningInternal(discard = true)
+      onFinalSpeechResult = null
+      onSpeechFailure = null
+    }
   }
 
   fun release() {
@@ -1026,9 +1151,14 @@ class RobotVoiceEngine(private val context: Context) {
       stopListeningInternal(discard = true)
       onFinalSpeechResult = null
       onSpeechFailure = null
-      tts?.shutdown()
+      try {
+        tts?.shutdown()
+      } catch (_: Exception) {}
       tts = null
-      speechRecognizer?.destroy()
+      ttsReady = false
+      try {
+        speechRecognizer?.destroy()
+      } catch (_: Exception) {}
       speechRecognizer = null
     }
   }

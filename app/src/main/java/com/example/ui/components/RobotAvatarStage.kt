@@ -99,6 +99,7 @@ fun RobotAvatarStage(
   voicePersona: VoicePersona,
   tutorExpression: TutorExpression = TutorExpression.WARM_SMILE,
   isUserTyping: Boolean = false,
+  compactMode: Boolean = false,
   celebrationReaction: AvatarReaction = AvatarReaction.NONE,
   celebrationNonce: Int = 0,
   modifier: Modifier = Modifier,
@@ -243,12 +244,17 @@ fun RobotAvatarStage(
           externalReaction = activeReaction,
           externalReactionNonce = activeReactionNonce,
           onReactionLabel = { reactionLabel = it },
-          modifier = Modifier.size(width = 186.dp, height = 216.dp),
+          modifier =
+            if (compactMode) Modifier.size(width = 84.dp, height = 92.dp)
+            else Modifier.size(width = 186.dp, height = 216.dp),
         )
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+          modifier = Modifier.weight(1f),
+          verticalArrangement = Arrangement.spacedBy(if (compactMode) 4.dp else 8.dp),
+        ) {
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -274,121 +280,133 @@ fun RobotAvatarStage(
             )
           }
 
-          Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = Color(0xFF152D4B),
-            border = BorderStroke(0.8.dp, Color(0xFF38BDF8).copy(alpha = 0.28f)),
-          ) {
-            Text(
-              text = masteryLabel,
-              style = MaterialTheme.typography.labelSmall,
-              color = Color(0xFF7DD3FC),
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-
-          Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = Color(0xFF1E294D),
-            border = BorderStroke(0.8.dp, companionTrim.copy(alpha = 0.30f)),
-          ) {
-            Text(
-              text = voicePersona.label,
-              style = MaterialTheme.typography.labelSmall,
-              color = Color(0xFFE0E7FF),
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-
-          Canvas(modifier = Modifier.fillMaxWidth().height(28.dp)) {
-            val barCount = 18
-            val spacing = 4.dp.toPx()
-            val barWidth = ((size.width - spacing * (barCount - 1)) / barCount).coerceAtLeast(2f)
-            val maxBarHeight = size.height
-            val waveBrush =
-              Brush.verticalGradient(
-                listOf(Color(0xFFF8FAFC), accentColor, companionTrim.copy(alpha = 0.85f))
-              )
-
-            for (i in 0 until barCount) {
-              val norm =
-                when (robotState) {
-                  RobotState.IDLE -> 0.14f + 0.05f * ((sin(wavePhase * 0.7f + i * 0.45f) + 1f) / 2f)
-                  RobotState.THINKING ->
-                    0.22f + 0.38f * ((sin(wavePhase + i * 0.55f) + 1f) / 2f)
-                  RobotState.LISTENING,
-                  RobotState.SPEAKING ->
-                    (0.14f + animatedAmp * 0.86f * ((sin(wavePhase * 1.6f + i * 0.68f) + 1f) / 2f))
-                      .coerceIn(0.14f, 1f)
-                }
-              val barHeight = maxBarHeight * norm
-              val x = i * (barWidth + spacing)
-              val y = (maxBarHeight - barHeight) / 2f
-              drawRoundRect(
-                brush = waveBrush,
-                topLeft = Offset(x, y),
-                size = Size(barWidth, barHeight),
-                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+          if (!compactMode) {
+            Surface(
+              shape = RoundedCornerShape(999.dp),
+              color = Color(0xFF152D4B),
+              border = BorderStroke(0.8.dp, Color(0xFF38BDF8).copy(alpha = 0.28f)),
+            ) {
+              Text(
+                text = masteryLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF7DD3FC),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
             }
-          }
 
-          Text(
-            text =
-              if (partialTranscript.isNotBlank()) partialTranscript
-              else "Drag hands • Tap chest core • 2× tap face",
-            style =
-              if (partialTranscript.isNotBlank()) MaterialTheme.typography.bodyMedium
-              else MaterialTheme.typography.labelSmall,
-            color =
-              if (partialTranscript.isNotBlank()) Color(0xFF38BDF8)
-              else Color(0xFF94A3B8),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-          )
+            Surface(
+              shape = RoundedCornerShape(999.dp),
+              color = Color(0xFF1E294D),
+              border = BorderStroke(0.8.dp, companionTrim.copy(alpha = 0.30f)),
+            ) {
+              Text(
+                text = voicePersona.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFFE0E7FF),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+
+            Canvas(modifier = Modifier.fillMaxWidth().height(28.dp)) {
+              val barCount = 18
+              val spacing = 4.dp.toPx()
+              val barWidth = ((size.width - spacing * (barCount - 1)) / barCount).coerceAtLeast(2f)
+              val maxBarHeight = size.height
+              val waveBrush =
+                Brush.verticalGradient(
+                  listOf(Color(0xFFF8FAFC), accentColor, companionTrim.copy(alpha = 0.85f))
+                )
+
+              for (i in 0 until barCount) {
+                val norm =
+                  when (robotState) {
+                    RobotState.IDLE -> 0.14f + 0.05f * ((sin(wavePhase * 0.7f + i * 0.45f) + 1f) / 2f)
+                    RobotState.THINKING ->
+                      0.22f + 0.38f * ((sin(wavePhase + i * 0.55f) + 1f) / 2f)
+                    RobotState.LISTENING,
+                    RobotState.SPEAKING ->
+                      (0.14f + animatedAmp * 0.86f * ((sin(wavePhase * 1.6f + i * 0.68f) + 1f) / 2f))
+                        .coerceIn(0.14f, 1f)
+                  }
+                val barHeight = maxBarHeight * norm
+                val x = i * (barWidth + spacing)
+                val y = (maxBarHeight - barHeight) / 2f
+                drawRoundRect(
+                  brush = waveBrush,
+                  topLeft = Offset(x, y),
+                  size = Size(barWidth, barHeight),
+                  cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+                )
+              }
+            }
+
+            Text(
+              text =
+                if (partialTranscript.isNotBlank()) partialTranscript
+                else "Drag hands • Tap chest core • 2× tap face",
+              style =
+                if (partialTranscript.isNotBlank()) MaterialTheme.typography.bodyMedium
+                else MaterialTheme.typography.labelSmall,
+              color =
+                if (partialTranscript.isNotBlank()) Color(0xFF38BDF8)
+                else Color(0xFF94A3B8),
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+          } else {
+            Text(
+              text = "$masteryLabel • ${voicePersona.tutorName}",
+              style = MaterialTheme.typography.labelSmall,
+              color = Color(0xFF7DD3FC),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
         }
       }
 
-      // Interactive Futuristic Robot Command Emote Bar
-      LazyRow(
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(horizontal = 2.dp),
-      ) {
-        items(ROBOT_EMOTES, key = { it.tag }) { emote ->
-          AssistChip(
-            onClick = {
-              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-              activeReaction = emote.reaction
-              activeReactionNonce++
-            },
-            label = {
-              Text(
-                text = emote.label,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFFE2E8F0),
-              )
-            },
-            leadingIcon = {
-              Icon(
-                imageVector = emote.icon,
-                contentDescription = emote.label,
-                tint = accentColor,
-                modifier = Modifier.size(16.dp),
-              )
-            },
-            colors =
-              AssistChipDefaults.assistChipColors(
-                containerColor = Color(0xFF132442),
-                labelColor = Color(0xFFE2E8F0),
-              ),
-            border = BorderStroke(0.8.dp, accentColor.copy(alpha = 0.34f)),
-            modifier = Modifier.testTag(emote.tag),
-          )
+      if (!compactMode) {
+        // Interactive Futuristic Robot Command Emote Bar
+        LazyRow(
+          modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          contentPadding = PaddingValues(horizontal = 2.dp),
+        ) {
+          items(ROBOT_EMOTES, key = { it.tag }) { emote ->
+            AssistChip(
+              onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                activeReaction = emote.reaction
+                activeReactionNonce++
+              },
+              label = {
+                Text(
+                  text = emote.label,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = Color(0xFFE2E8F0),
+                )
+              },
+              leadingIcon = {
+                Icon(
+                  imageVector = emote.icon,
+                  contentDescription = emote.label,
+                  tint = accentColor,
+                  modifier = Modifier.size(16.dp),
+                )
+              },
+              colors =
+                AssistChipDefaults.assistChipColors(
+                  containerColor = Color(0xFF132442),
+                  labelColor = Color(0xFFE2E8F0),
+                ),
+              border = BorderStroke(0.8.dp, accentColor.copy(alpha = 0.34f)),
+              modifier = Modifier.testTag(emote.tag),
+            )
+          }
         }
       }
     }

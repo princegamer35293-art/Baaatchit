@@ -6,9 +6,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
@@ -89,7 +91,11 @@ private val NAV_ITEMS =
   )
 
 class MainActivity : ComponentActivity() {
-  private val container by lazy { RoboTutorContainer(applicationContext) }
+  private var containerInitialized = false
+  private val container by lazy {
+    containerInitialized = true
+    RoboTutorContainer(applicationContext)
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -104,6 +110,13 @@ class MainActivity : ComponentActivity() {
         AppContent(container = container)
       }
     }
+  }
+
+  override fun onDestroy() {
+    if (isFinishing && containerInitialized) {
+      container.voiceEngine.release()
+    }
+    super.onDestroy()
   }
 }
 
@@ -142,6 +155,7 @@ fun AppContent(container: RoboTutorContainer) {
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RoboTutorAppShell(viewModel: TutorViewModel) {
   val navController = rememberNavController()
@@ -151,6 +165,7 @@ fun RoboTutorAppShell(viewModel: TutorViewModel) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val savedPhrasesState by viewModel.savedPhrasesState.collectAsStateWithLifecycle()
   val chatHistoryState by viewModel.chatHistoryState.collectAsStateWithLifecycle()
+  val isImeVisible = WindowInsets.isImeVisible
 
   fun navigateTo(route: String) {
     navController.navigate(route) {
@@ -169,7 +184,7 @@ fun RoboTutorAppShell(viewModel: TutorViewModel) {
       contentWindowInsets = WindowInsets.safeDrawing,
       containerColor = MaterialTheme.colorScheme.background,
       bottomBar = {
-        if (!useRail) {
+        if (!useRail && !isImeVisible) {
           NavigationBar(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.96f),
           ) {
@@ -244,7 +259,7 @@ fun RoboTutorAppShell(viewModel: TutorViewModel) {
         Box(modifier = Modifier.weight(1f).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
           NavHost(navController = navController, startDestination = ROUTE_TALK) {
             composable(ROUTE_TALK) {
-              TalkScreen(uiState = uiState, viewModel = viewModel)
+              TalkScreen(uiState = uiState, viewModel = viewModel, isImeVisible = isImeVisible)
             }
             composable(ROUTE_PHRASEBOOK) {
               PhrasebookScreen(

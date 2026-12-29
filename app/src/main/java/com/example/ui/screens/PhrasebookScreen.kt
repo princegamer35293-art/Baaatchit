@@ -232,7 +232,7 @@ fun PhrasebookScreen(
             EmptyStateBox(
               icon = Icons.Filled.Bookmark,
               title = stringResource(R.string.empty_saved_title),
-              body = stringResource(R.string.empty_saved_body),
+              body = stringResource(R.string.empty_saved_body, tutorName),
             )
           } else if (filteredPhrases.isEmpty()) {
             EmptyStateBox(

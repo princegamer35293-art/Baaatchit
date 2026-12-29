@@ -81,6 +81,8 @@ class TutorViewModel(
   private var activeSpeakJob: Job? = null
   private var expressionResetJob: Job? = null
   private var historyHydrated: Boolean = false
+  private var userInteractedInSession: Boolean = false
+  private var lastPrewarmedGreetingKey: String? = null
 
   private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
   private val _isThinking = MutableStateFlow(false)
@@ -218,46 +220,51 @@ class TutorViewModel(
     viewModelScope.launch {
       launch {
         repository.ensureUserProfile(currentUserId, currentDisplayName).onFailure { err ->
-          _errorMessage.value = err.localizedMessage ?: "Failed to sync user profile."
+          Log.w(TAG, "Profile sync warning (retrying automatically on next update)", err)
         }
       }
 
-      // Hydrate long-term conversation memory from Firestore on launch so Nova remembers past talks
-      launch {
-        val persistedTurns =
-          try {
-            repository.observeChatTurns(currentUserId).firstOrNull().orEmpty()
-          } catch (e: CancellationException) {
-            throw e
-          } catch (e: Exception) {
-            Log.w(TAG, "Could not restore previous conversation turns", e)
-            emptyList()
-          }
-
-        if (!historyHydrated && persistedTurns.isNotEmpty() && _messages.value.size <= 1) {
-          val restored =
-            persistedTurns
-              .take(40)
-              .reversed()
-              .mapIndexed { idx, turn ->
-                ChatMessage(
-                  id = System.nanoTime() + idx,
-                  isFromUser = turn.senderRole == "user",
-                  spokenText = turn.spokenText,
-                  hinglishExplanation = turn.hinglishExplanation,
-                  grammarTip = turn.grammarTip,
-                  vocabularyWord = turn.vocabWord,
-                  vocabularyMeaning = turn.vocabMeaning,
-                  showExplanation = _preferences.value.explainInHinglish,
-                )
+      // Hydrate long-term conversation memory from Firestore even if first snapshot comes from empty local cache
+      val historyJob =
+        launch {
+          repository
+            .observeChatTurns(currentUserId)
+            .catch { error ->
+              val firestoreError =
+                generateSequence(error) { it.cause }
+                  .filterIsInstance<FirebaseFirestoreException>()
+                  .firstOrNull()
+              if (firestoreError == null && error is CancellationException) throw error
+              Log.w(TAG, "Could not restore previous conversation turns", firestoreError ?: error)
+            }
+            .collect { persistedTurns ->
+              if (historyHydrated || userInteractedInSession) return@collect
+              if (persistedTurns.isNotEmpty() && _messages.value.none { it.isFromUser }) {
+                val restored =
+                  persistedTurns
+                    .take(40)
+                    .reversed()
+                    .mapIndexed { idx, turn ->
+                      ChatMessage(
+                        id = System.nanoTime() + idx,
+                        isFromUser = turn.senderRole == "user",
+                        spokenText = turn.spokenText,
+                        hinglishExplanation = turn.hinglishExplanation,
+                        grammarTip = turn.grammarTip,
+                        vocabularyWord = turn.vocabWord,
+                        vocabularyMeaning = turn.vocabMeaning,
+                        showExplanation = _preferences.value.explainInHinglish,
+                      )
+                    }
+                if (restored.isNotEmpty()) {
+                  _messages.value = restored
+                  historyHydrated = true
+                }
               }
-          if (restored.isNotEmpty()) {
-            _messages.value = restored
-            historyHydrated = true
-          }
+            }
         }
-      }
 
+      var hasSeededFromPreferences = false
       repository
         .observePreferences(currentUserId)
         .catch { error ->
@@ -268,16 +275,34 @@ class TutorViewModel(
           if (firestoreError == null && error is CancellationException) throw error
           val rootError = firestoreError ?: error
           Log.w(TAG, "Failed observing preferences", rootError)
-          _errorMessage.value = rootError.message ?: "Failed to sync tutor preferences."
+          _errorMessage.value = formatFriendlyError(rootError, _preferences.value.voicePersona.tutorName)
         }
         .collect { prefs ->
-          val firstInit = _messages.value.isEmpty()
-          _preferences.value = prefs
-          if (firstInit) {
-            val scenario = PracticeScenarios.findById(prefs.selectedScenarioId)
-            val greetingText = scenario.openingLineFor(prefs.voicePersona)
-            seedOpeningMessage(scenario, prefs)
-            launch { aiSpeechService.prewarmSpeech(greetingText, prefs.voicePersona) }
+          _preferences.value =
+            if (prefs.displayName.isBlank() && currentDisplayName.isNotBlank()) {
+              prefs.copy(displayName = currentDisplayName)
+            } else {
+              prefs
+            }
+          val resolvedPrefs = _preferences.value
+          val canRefreshOpeningGreeting =
+            !historyHydrated &&
+              !userInteractedInSession &&
+              (_messages.value.isEmpty() ||
+                (_messages.value.size == 1 && _messages.value.first().let { !it.isFromUser }))
+          if (canRefreshOpeningGreeting) {
+            val scenario = PracticeScenarios.findById(resolvedPrefs.selectedScenarioId)
+            val greetingText = scenario.openingLineFor(resolvedPrefs.voicePersona)
+            seedOpeningMessage(scenario, resolvedPrefs)
+            val prewarmKey = "${resolvedPrefs.voicePersona.apiName}|$greetingText"
+            if (!hasSeededFromPreferences || lastPrewarmedGreetingKey != prewarmKey) {
+              hasSeededFromPreferences = true
+              lastPrewarmedGreetingKey = prewarmKey
+              launch { aiSpeechService.prewarmSpeech(greetingText, resolvedPrefs.voicePersona) }
+            }
+          }
+          if (userInteractedInSession && historyJob.isActive) {
+            historyJob.cancel()
           }
         }
     }
@@ -430,6 +455,7 @@ class TutorViewModel(
   }
 
   private fun sendUserAudio(wavBytes: ByteArray) {
+    userInteractedInSession = true
     val currentScenario = PracticeScenarios.findById(_preferences.value.selectedScenarioId)
     val prefs = _preferences.value
     val placeholderMsg = ChatMessage(isFromUser = true, spokenText = "Listening to your voice…")
@@ -552,13 +578,13 @@ class TutorViewModel(
         Log.e(TAG, "Audio tutor response error", e)
         _isThinking.value = false
         _liveCallSessionActive.value = false
-        _errorMessage.value =
-          e.localizedMessage ?: "Failed to connect to ${prefs.voicePersona.tutorName} AI tutor."
+        _errorMessage.value = formatFriendlyError(e, prefs.voicePersona.tutorName)
       }
     }
   }
 
   private fun sendUserTextTurn(text: String, triggeredByVoice: Boolean) {
+    userInteractedInSession = true
     val currentScenario = PracticeScenarios.findById(_preferences.value.selectedScenarioId)
     val prefs = _preferences.value
     val userMessage = ChatMessage(isFromUser = true, spokenText = text)
@@ -660,9 +686,23 @@ class TutorViewModel(
         Log.e(TAG, "Tutor response error", e)
         _isThinking.value = false
         _liveCallSessionActive.value = false
-        _errorMessage.value =
-          e.localizedMessage ?: "Failed to connect to ${prefs.voicePersona.tutorName} AI tutor."
+        _errorMessage.value = formatFriendlyError(e, prefs.voicePersona.tutorName)
       }
+    }
+  }
+
+  private fun formatFriendlyError(error: Throwable, tutorName: String): String {
+    val raw = error.localizedMessage.orEmpty()
+    val lower = raw.lowercase()
+    return when {
+      "network" in lower || "unable to resolve host" in lower || "timeout" in lower ->
+        "No internet connection. Check your Wi-Fi or mobile data and try again."
+      "quota" in lower || "429" in lower || "resource_exhausted" in lower ->
+        "$tutorName is receiving lots of requests right now. Please wait a few seconds and retry."
+      "app check" in lower || "403" in lower ->
+        "App verification failed. Please update or reinstall the official build."
+      raw.isNotBlank() -> raw
+      else -> "Could not connect to $tutorName right now. Please try again."
     }
   }
 
@@ -713,7 +753,19 @@ class TutorViewModel(
     }
 
     if (synthesized != null) {
-      voiceEngine.playAiAudio(synthesized, speechRate = speedRate, onDone = onDone)
+      voiceEngine.playAiAudio(
+        audio = synthesized,
+        speechRate = speedRate,
+        onDone = onDone,
+        onAudioPlaybackFailed = {
+          voiceEngine.speakFallbackTts(
+            text = text,
+            speechRate = speedRate,
+            preferFemaleVoice = persona.gender == TutorGender.FEMALE,
+            onDone = onDone,
+          )
+        },
+      )
     } else {
       voiceEngine.speakFallbackTts(
         text = text,
@@ -791,6 +843,7 @@ class TutorViewModel(
   }
 
   fun clearHistory() {
+    userInteractedInSession = true
     viewModelScope.launch {
       repository
         .clearHistory(currentUserId)
@@ -804,6 +857,7 @@ class TutorViewModel(
   }
 
   fun selectScenario(scenario: PracticeScenario, speakGreeting: Boolean = true) {
+    userInteractedInSession = true
     activeSpeakJob?.cancel()
     _isSynthesizingVoice.value = false
     voiceEngine.stopListening()
@@ -869,7 +923,9 @@ class TutorViewModel(
 
   override fun onCleared() {
     super.onCleared()
-    voiceEngine.release()
+    activeSpeakJob?.cancel()
+    expressionResetJob?.cancel()
+    voiceEngine.resetSession()
   }
 
   private data class VoiceSnapshot(

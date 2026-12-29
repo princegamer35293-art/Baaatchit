@@ -299,9 +299,11 @@ class FirestoreTutorRepository(
       check(uid == userId) { "Signed-in user mismatch." }
       val snapshot = db.collection("users").document(uid).collection("chat_turns").get().await()
       if (!snapshot.isEmpty) {
-        val batch = db.batch()
-        snapshot.documents.forEach { batch.delete(it.reference) }
-        batch.commit().await()
+        snapshot.documents.chunked(400).forEach { chunk ->
+          val batch = db.batch()
+          chunk.forEach { batch.delete(it.reference) }
+          batch.commit().await()
+        }
       }
       Result.success(Unit)
     } catch (e: CancellationException) {

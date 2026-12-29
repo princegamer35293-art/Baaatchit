@@ -125,6 +125,7 @@ private val QUICK_STARTER_PROMPTS =
 fun TalkScreen(
   uiState: TutorUiState,
   viewModel: TutorViewModel,
+  isImeVisible: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -167,7 +168,7 @@ fun TalkScreen(
   var celebrationNonce by remember { mutableIntStateOf(0) }
   var lastCelebratedMessageId by remember { mutableStateOf<Long?>(null) }
 
-  LaunchedEffect(uiState.messages.size, isThinking) {
+  LaunchedEffect(uiState.messages.size, isThinking, isImeVisible) {
     val targetIndex = uiState.messages.size + if (isThinking) 0 else -1
     if (targetIndex >= 0) {
       listState.animateScrollToItem(targetIndex)
@@ -293,13 +294,14 @@ fun TalkScreen(
       voicePersona = uiState.preferences.voicePersona,
       tutorExpression = uiState.activeExpression,
       isUserTyping = draftText.isNotBlank(),
+      compactMode = isImeVisible,
       celebrationReaction = celebrationReaction,
       celebrationNonce = celebrationNonce,
     )
 
-    Spacer(modifier = Modifier.height(10.dp))
+    Spacer(modifier = Modifier.height(if (isImeVisible) 6.dp else 10.dp))
 
-    AnimatedVisibility(visible = !hasMicPermission) {
+    AnimatedVisibility(visible = !hasMicPermission && !isImeVisible) {
       Surface(
         modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
         shape = MaterialTheme.shapes.medium,
@@ -317,7 +319,11 @@ fun TalkScreen(
               color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
             Text(
-              text = stringResource(R.string.mic_permission_body),
+              text =
+                stringResource(
+                  R.string.mic_permission_body,
+                  uiState.preferences.voicePersona.tutorName,
+                ),
               style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
             )
@@ -409,9 +415,9 @@ fun TalkScreen(
       }
     }
 
-    // One-tap conversation starter chips when idle
+    // One-tap conversation starter chips when idle and keyboard is closed
     AnimatedVisibility(
-      visible = uiState.robotState == RobotState.IDLE && draftText.isBlank(),
+      visible = uiState.robotState == RobotState.IDLE && draftText.isBlank() && !isImeVisible,
     ) {
       LazyRow(
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
