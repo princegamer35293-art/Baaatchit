@@ -67,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.RobotState
+import com.example.data.TutorExpression
 import com.example.data.TutorGender
 import com.example.data.VoicePersona
 import kotlin.math.PI
@@ -96,6 +97,7 @@ fun RobotAvatarStage(
   partialTranscript: String,
   masteryLabel: String,
   voicePersona: VoicePersona,
+  tutorExpression: TutorExpression = TutorExpression.WARM_SMILE,
   isUserTyping: Boolean = false,
   celebrationReaction: AvatarReaction = AvatarReaction.NONE,
   celebrationNonce: Int = 0,
@@ -165,10 +167,12 @@ fun RobotAvatarStage(
     when {
       reactionLabel != null -> reactionLabel!!
       robotState == RobotState.IDLE && isUserTyping -> "$tutorName is watching…"
+      robotState == RobotState.IDLE && tutorExpression != TutorExpression.WARM_SMILE ->
+        "$tutorName • ${tutorExpression.label}"
       robotState == RobotState.IDLE -> stringResource(R.string.status_idle)
       robotState == RobotState.LISTENING -> stringResource(R.string.status_listening)
       robotState == RobotState.THINKING -> "$tutorName is thinking…"
-      else -> "$tutorName is speaking…"
+      else -> "$tutorName • ${tutorExpression.label}"
     }
 
   val isActivelyPulsing =
@@ -234,6 +238,7 @@ fun RobotAvatarStage(
           robotState = robotState,
           voiceAmplitude = voiceAmplitude,
           gender = voicePersona.gender,
+          tutorExpression = tutorExpression,
           isUserTyping = isUserTyping,
           externalReaction = activeReaction,
           externalReactionNonce = activeReactionNonce,

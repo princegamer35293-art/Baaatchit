@@ -39,6 +39,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import com.example.data.RobotState
+import com.example.data.TutorExpression
 import com.example.data.TutorGender
 import kotlin.math.PI
 import kotlin.math.abs
@@ -69,6 +70,7 @@ fun Robot3DAvatar(
   robotState: RobotState,
   voiceAmplitude: Float,
   gender: TutorGender = TutorGender.FEMALE,
+  tutorExpression: TutorExpression = TutorExpression.WARM_SMILE,
   isUserTyping: Boolean = false,
   externalReaction: AvatarReaction = AvatarReaction.NONE,
   externalReactionNonce: Int = 0,
@@ -224,7 +226,7 @@ fun Robot3DAvatar(
   }
 
   // Lifelike eye gaze & micro-saccades
-  LaunchedEffect(robotState, idleMood, isUserTyping, reaction) {
+  LaunchedEffect(robotState, idleMood, tutorExpression, isUserTyping, reaction) {
     var step = 0
     while (true) {
       when {
@@ -248,6 +250,23 @@ fun Robot3DAvatar(
           saccadeY = next.y
           delay(850)
         }
+        robotState == RobotState.SPEAKING -> {
+          val targets =
+            when (tutorExpression) {
+              TutorExpression.CURIOUS ->
+                listOf(Offset(0.06f, -0.03f), Offset(0.02f, -0.01f), Offset(-0.02f, 0f))
+              TutorExpression.THOUGHTFUL ->
+                listOf(Offset(0.09f, -0.06f), Offset(0.01f, -0.02f), Offset(-0.05f, -0.04f))
+              TutorExpression.PLAYFUL ->
+                listOf(Offset(-0.05f, -0.01f), Offset(0.06f, 0.01f), Offset(0f, 0f))
+              else ->
+                listOf(Offset(0f, 0f), Offset(0.024f, -0.012f), Offset(-0.020f, 0f))
+            }
+          val next = targets[step % targets.size]
+          saccadeX = next.x
+          saccadeY = next.y
+          delay(1050)
+        }
         robotState == RobotState.IDLE && isUserTyping -> {
           val targets = listOf(Offset(-0.03f, 0.11f), Offset(0.04f, 0.12f), Offset(0f, 0.10f))
           val next = targets[step % targets.size]
@@ -257,14 +276,14 @@ fun Robot3DAvatar(
         }
         robotState == RobotState.IDLE -> {
           val targets =
-            when (idleMood) {
-              IdleHumanMood.CURIOUS_GLANCE ->
-                listOf(Offset(0.14f, -0.04f), Offset(0.10f, 0.01f), Offset(0f, 0f))
-              IdleHumanMood.THOUGHTFUL_CHIN_REST ->
-                listOf(Offset(-0.10f, -0.10f), Offset(0.07f, -0.09f), Offset(-0.04f, -0.05f))
-              IdleHumanMood.PLAYFUL_WINK_SMILE ->
+            when {
+              tutorExpression == TutorExpression.CURIOUS || idleMood == IdleHumanMood.CURIOUS_GLANCE ->
+                listOf(Offset(0.11f, -0.03f), Offset(0.06f, 0f), Offset(0f, 0f))
+              tutorExpression == TutorExpression.THOUGHTFUL || idleMood == IdleHumanMood.THOUGHTFUL_CHIN_REST ->
+                listOf(Offset(-0.08f, -0.09f), Offset(0.06f, -0.08f), Offset(-0.03f, -0.04f))
+              idleMood == IdleHumanMood.PLAYFUL_WINK_SMILE ->
                 listOf(Offset(0.03f, -0.01f), Offset(-0.03f, 0.01f))
-              IdleHumanMood.RELAXED_STRETCH_SWAY ->
+              idleMood == IdleHumanMood.RELAXED_STRETCH_SWAY ->
                 listOf(Offset(-0.06f, 0.03f), Offset(0.06f, -0.02f), Offset(0f, 0f))
               else ->
                 listOf(Offset(0f, 0f), Offset(0.05f, -0.02f), Offset(-0.045f, 0.01f), Offset(0f, 0f))
@@ -450,19 +469,29 @@ fun Robot3DAvatar(
       reaction == AvatarReaction.SALUTE -> -0.10f
       reaction == AvatarReaction.SHY_POUT -> -0.20f
       reaction == AvatarReaction.LAUGHING -> sin(waveCyclePhase) * 0.14f
-      robotState == RobotState.IDLE ->
-        when (idleMood) {
-          IdleHumanMood.CURIOUS_GLANCE -> 0.24f + headMicroSway * 0.06f
-          IdleHumanMood.THOUGHTFUL_CHIN_REST -> -0.18f + headMicroSway * 0.05f
-          IdleHumanMood.PLAYFUL_WINK_SMILE -> -0.09f
-          IdleHumanMood.PATIENT_WATCHING -> 0.06f + headMicroSway * 0.05f
-          IdleHumanMood.RELAXED_STRETCH_SWAY -> headMicroSway * 0.26f
-          IdleHumanMood.COACH_CLAP_ENCOURAGE -> headMicroSway * 0.12f
-          IdleHumanMood.WARM_ATTENTIVE -> headMicroSway * 0.15f
-        }
       robotState == RobotState.LISTENING -> -0.10f + cos(listenNodPhase) * 0.04f
-      robotState == RobotState.THINKING -> 0.22f + headMicroSway * 0.08f
-      else -> headMicroSway * 0.14f + sin(speakingGesturePhase * 0.5f) * (0.04f + smoothAmp * 0.05f)
+      robotState == RobotState.THINKING -> 0.20f + headMicroSway * 0.07f
+      robotState == RobotState.SPEAKING ->
+        when (tutorExpression) {
+          TutorExpression.CURIOUS -> 0.14f + headMicroSway * 0.06f
+          TutorExpression.THOUGHTFUL -> -0.12f + headMicroSway * 0.05f
+          TutorExpression.PLAYFUL -> sin(speakingGesturePhase * 0.6f) * 0.14f
+          TutorExpression.EXCITED -> headMicroSway * 0.12f + sin(speakingGesturePhase * 0.8f) * 0.08f
+          else -> headMicroSway * 0.11f + sin(speakingGesturePhase * 0.5f) * (0.04f + smoothAmp * 0.05f)
+        }
+      robotState == RobotState.IDLE ->
+        when {
+          tutorExpression == TutorExpression.CURIOUS -> 0.18f + headMicroSway * 0.05f
+          tutorExpression == TutorExpression.THOUGHTFUL -> -0.14f + headMicroSway * 0.04f
+          idleMood == IdleHumanMood.CURIOUS_GLANCE -> 0.24f + headMicroSway * 0.06f
+          idleMood == IdleHumanMood.THOUGHTFUL_CHIN_REST -> -0.18f + headMicroSway * 0.05f
+          idleMood == IdleHumanMood.PLAYFUL_WINK_SMILE -> -0.09f
+          idleMood == IdleHumanMood.PATIENT_WATCHING -> 0.06f + headMicroSway * 0.05f
+          idleMood == IdleHumanMood.RELAXED_STRETCH_SWAY -> headMicroSway * 0.22f
+          idleMood == IdleHumanMood.COACH_CLAP_ENCOURAGE -> headMicroSway * 0.12f
+          else -> headMicroSway * 0.14f
+        }
+      else -> headMicroSway * 0.12f
     }
 
   val targetAutoPitch =
@@ -474,19 +503,28 @@ fun Robot3DAvatar(
       reaction == AvatarReaction.SURPRISED -> -0.14f
       reaction == AvatarReaction.LAUGHING -> -0.08f + abs(sin(waveCyclePhase)) * 0.10f
       isHappyWave || reaction == AvatarReaction.PEACE_POSE || reaction == AvatarReaction.THUMBS_UP_CHEER -> 0.11f
-      robotState == RobotState.IDLE ->
-        when (idleMood) {
-          IdleHumanMood.PATIENT_WATCHING -> 0.16f + floatCycle * 0.02f
-          IdleHumanMood.THOUGHTFUL_CHIN_REST -> -0.11f + floatCycle * 0.03f
-          IdleHumanMood.CURIOUS_GLANCE -> -0.04f + floatCycle * 0.04f
-          else -> floatCycle * 0.05f
-        }
       robotState == RobotState.LISTENING ->
         0.07f +
           sin(listenNodPhase) * 0.04f +
           if (activeListeningNod) sin(listenNodPhase * 3f) * 0.09f else 0f
-      robotState == RobotState.THINKING -> -0.14f
-      else -> sin(speakingGesturePhase * 1.4f) * (0.03f + 0.07f * smoothAmp)
+      robotState == RobotState.THINKING -> -0.12f
+      robotState == RobotState.SPEAKING ->
+        when (tutorExpression) {
+          TutorExpression.EXCITED -> -0.05f + sin(speakingGesturePhase * 1.6f) * (0.04f + 0.08f * smoothAmp)
+          TutorExpression.EMPATHETIC, TutorExpression.AFFECTIONATE -> 0.06f + sin(speakingGesturePhase) * 0.04f
+          TutorExpression.THOUGHTFUL -> -0.07f + sin(speakingGesturePhase) * 0.03f
+          else -> sin(speakingGesturePhase * 1.4f) * (0.03f + 0.06f * smoothAmp)
+        }
+      robotState == RobotState.IDLE ->
+        when {
+          tutorExpression == TutorExpression.CURIOUS -> -0.04f + floatCycle * 0.04f
+          tutorExpression == TutorExpression.EMPATHETIC -> 0.06f + floatCycle * 0.03f
+          idleMood == IdleHumanMood.PATIENT_WATCHING -> 0.16f + floatCycle * 0.02f
+          idleMood == IdleHumanMood.THOUGHTFUL_CHIN_REST -> -0.11f + floatCycle * 0.03f
+          idleMood == IdleHumanMood.CURIOUS_GLANCE -> -0.04f + floatCycle * 0.04f
+          else -> floatCycle * 0.05f
+        }
+      else -> floatCycle * 0.04f
     }
 
   val targetRollDeg =
@@ -499,18 +537,30 @@ fun Robot3DAvatar(
       reaction == AvatarReaction.SURPRISED -> -4.0f
       reaction == AvatarReaction.SHY_POUT -> 8.0f
       isHappyWave || reaction == AvatarReaction.PEACE_POSE -> -5.5f
-      robotState == RobotState.IDLE ->
-        when (idleMood) {
-          IdleHumanMood.CURIOUS_GLANCE -> 8.0f + headMicroSway * 1.5f
-          IdleHumanMood.THOUGHTFUL_CHIN_REST -> -4.5f
-          IdleHumanMood.PLAYFUL_WINK_SMILE -> -6.5f
-          IdleHumanMood.PATIENT_WATCHING -> 4.0f
-          IdleHumanMood.COACH_CLAP_ENCOURAGE -> sin(speakingGesturePhase) * 3.0f
-          else -> headMicroSway * 2.5f
-        }
       robotState == RobotState.LISTENING -> -4.2f + sin(listenNodPhase) * 1.4f
       robotState == RobotState.THINKING -> 5.5f
-      else -> headMicroSway * 3.5f
+      robotState == RobotState.SPEAKING ->
+        when (tutorExpression) {
+          TutorExpression.CURIOUS -> 7.5f + headMicroSway * 1.5f
+          TutorExpression.PLAYFUL -> -6.5f + sin(speakingGesturePhase) * 2.5f
+          TutorExpression.EMPATHETIC, TutorExpression.AFFECTIONATE -> -5.0f + headMicroSway * 1.5f
+          TutorExpression.EXCITED -> sin(speakingGesturePhase) * 4.5f
+          TutorExpression.THOUGHTFUL -> 4.0f
+          else -> headMicroSway * 3.0f
+        }
+      robotState == RobotState.IDLE ->
+        when {
+          tutorExpression == TutorExpression.CURIOUS -> 7.0f + headMicroSway * 1.5f
+          tutorExpression == TutorExpression.PLAYFUL -> -5.5f
+          tutorExpression == TutorExpression.EMPATHETIC || tutorExpression == TutorExpression.AFFECTIONATE -> -4.5f
+          idleMood == IdleHumanMood.CURIOUS_GLANCE -> 8.0f + headMicroSway * 1.5f
+          idleMood == IdleHumanMood.THOUGHTFUL_CHIN_REST -> -4.5f
+          idleMood == IdleHumanMood.PLAYFUL_WINK_SMILE -> -6.5f
+          idleMood == IdleHumanMood.PATIENT_WATCHING -> 4.0f
+          idleMood == IdleHumanMood.COACH_CLAP_ENCOURAGE -> sin(speakingGesturePhase) * 3.0f
+          else -> headMicroSway * 2.5f
+        }
+      else -> headMicroSway * 2.5f
     }
 
   val yaw by
@@ -539,6 +589,9 @@ fun Robot3DAvatar(
       isDancing -> sin(waveCyclePhase * 1.3f) * 16f
       robotState == RobotState.LISTENING || isUserTyping -> 10f
       robotState == RobotState.THINKING -> 6f + headMicroSway * 5f
+      tutorExpression == TutorExpression.EXCITED -> 12f + headMicroSway * 4f
+      tutorExpression == TutorExpression.CURIOUS -> 9f
+      tutorExpression == TutorExpression.EMPATHETIC -> -6f
       else -> headMicroSway * 4f
     }
   val antennaTiltDeg by
@@ -548,54 +601,60 @@ fun Robot3DAvatar(
       label = "antenna_tilt",
     )
 
-  // Rich expressive wrist choreography solved with 2-bone IK
+  // Clean, straight humanoid arm targets solved with 2-bone IK (arms hang naturally by sides ~1.36f below shoulderY)
   val baseLeftWristTarget =
     when {
       grabbedPart == GrabbedPart.LEFT_HAND -> draggedWristRel
       isCrying ->
-        Offset(-0.44f + sin(shiversPhase) * 0.05f, -0.32f + cos(shiversPhase) * 0.04f)
-      isRecoveringCry -> Offset(-0.76f, 0.46f)
+        Offset(-0.48f + sin(shiversPhase) * 0.04f, -0.22f + cos(shiversPhase) * 0.03f)
+      isRecoveringCry -> Offset(-1.14f, 1.34f)
       isDancing ->
         Offset(
-          -1.08f + sin(waveCyclePhase * 0.8f) * 0.32f,
-          0.02f - cos(waveCyclePhase * 1.6f) * 0.34f,
+          -1.46f + sin(waveCyclePhase * 0.8f) * 0.18f,
+          0.52f - cos(waveCyclePhase * 1.6f) * 0.30f,
         )
       isScanning ->
-        Offset(-1.12f, 0.06f + sin(speakingGesturePhase) * 0.14f)
-      reaction == AvatarReaction.SALUTE -> Offset(-0.82f, 0.56f)
-      reaction == AvatarReaction.PEACE_POSE -> Offset(-0.86f, 0.52f)
-      reaction == AvatarReaction.THUMBS_UP_CHEER -> Offset(-0.86f, 0.50f)
-      reaction == AvatarReaction.SURPRISED -> Offset(-1.24f, -0.44f)
+        Offset(-1.46f, 0.82f + sin(speakingGesturePhase) * 0.12f)
+      reaction == AvatarReaction.SALUTE ||
+        reaction == AvatarReaction.PEACE_POSE ||
+        reaction == AvatarReaction.THUMBS_UP_CHEER ||
+        reaction == AvatarReaction.WAVE_WINK ||
+        reaction == AvatarReaction.HIGH_FIVE_RIGHT -> Offset(-1.16f, 1.38f)
+      reaction == AvatarReaction.SURPRISED -> Offset(-1.56f, -0.24f)
       reaction == AvatarReaction.LAUGHING ->
-        Offset(-0.64f + sin(waveCyclePhase) * 0.16f, 0.34f - abs(cos(waveCyclePhase)) * 0.16f)
-      reaction == AvatarReaction.SHY_POUT -> Offset(0.32f, 0.46f)
-      reaction == AvatarReaction.HEART_EYES -> Offset(-0.30f, 0.36f + floatCycle * 0.04f)
+        Offset(-0.68f + sin(waveCyclePhase) * 0.08f, 1.04f - abs(cos(waveCyclePhase)) * 0.08f)
+      reaction == AvatarReaction.SHY_POUT -> Offset(-0.34f, 1.08f)
+      reaction == AvatarReaction.HEART_EYES -> Offset(-0.48f, 0.88f + floatCycle * 0.04f)
       reaction == AvatarReaction.DOUBLE_CHEER ->
-        Offset(-1.22f - sin(waveCyclePhase) * 0.22f, -0.50f + cos(waveCyclePhase) * 0.09f)
+        Offset(-1.54f - sin(waveCyclePhase) * 0.16f, -0.30f + cos(waveCyclePhase) * 0.08f)
       reaction == AvatarReaction.HIGH_FIVE_LEFT ->
-        Offset(-1.24f - sin(waveCyclePhase) * 0.20f, -0.46f + cos(waveCyclePhase) * 0.08f)
-      reaction == AvatarReaction.WAVE_WINK || reaction == AvatarReaction.HIGH_FIVE_RIGHT ->
-        Offset(-0.88f, 0.48f)
+        Offset(-1.56f - sin(waveCyclePhase) * 0.16f, -0.30f + cos(waveCyclePhase) * 0.08f)
       robotState == RobotState.SPEAKING ->
-        Offset(
-          -0.96f - cos(speakingGesturePhase) * (0.20f + smoothAmp * 0.22f),
-          0.32f + sin(speakingGesturePhase * 1.2f) * (0.18f + smoothAmp * 0.20f),
-        )
+        when (tutorExpression) {
+          TutorExpression.EXCITED ->
+            Offset(
+              -1.44f - cos(speakingGesturePhase) * (0.08f + smoothAmp * 0.12f),
+              0.78f - sin(speakingGesturePhase * 1.2f) * (0.14f + smoothAmp * 0.16f),
+            )
+          else ->
+            Offset(
+              -1.20f - cos(speakingGesturePhase) * (0.06f + smoothAmp * 0.08f),
+              1.26f - sin(speakingGesturePhase * 1.1f) * (0.08f + smoothAmp * 0.10f),
+            )
+        }
       robotState == RobotState.LISTENING ->
-        Offset(-0.84f, 0.42f + sin(listenNodPhase) * 0.06f)
-      robotState == RobotState.THINKING -> Offset(-0.24f, 0.56f)
-      idleMood == IdleHumanMood.THOUGHTFUL_CHIN_REST -> Offset(-0.22f, 0.56f)
+        Offset(-1.16f, 1.36f + sin(listenNodPhase) * 0.03f)
+      robotState == RobotState.THINKING -> Offset(-1.16f, 1.38f)
+      idleMood == IdleHumanMood.THOUGHTFUL_CHIN_REST -> Offset(-1.16f, 1.38f)
       idleMood == IdleHumanMood.RELAXED_STRETCH_SWAY ->
-        Offset(-1.32f, 0.08f + floatCycle * 0.16f)
+        Offset(-1.62f, 0.84f + floatCycle * 0.12f)
       idleMood == IdleHumanMood.COACH_CLAP_ENCOURAGE ->
-        Offset(-0.44f - abs(sin(speakingGesturePhase * 1.4f)) * 0.14f, 0.34f)
-      idleMood == IdleHumanMood.PLAYFUL_WINK_SMILE -> Offset(-0.96f, 0.46f)
-      idleMood == IdleHumanMood.CURIOUS_GLANCE -> Offset(-0.82f, 0.54f)
-      idleMood == IdleHumanMood.PATIENT_WATCHING -> Offset(-0.40f, 0.52f)
+        Offset(-0.42f - abs(sin(speakingGesturePhase * 1.4f)) * 0.16f, 0.90f)
+      idleMood == IdleHumanMood.PATIENT_WATCHING -> Offset(-1.08f, 1.32f)
       else ->
         Offset(
-          -0.88f + cos(headMicroSway * 1.6f) * 0.10f,
-          0.44f + sin(floatCycle * 1.5f) * 0.09f,
+          -1.16f + cos(headMicroSway * 1.4f) * 0.04f,
+          1.38f + floatCycle * 0.04f,
         )
     }
 
@@ -603,47 +662,73 @@ fun Robot3DAvatar(
     when {
       grabbedPart == GrabbedPart.RIGHT_HAND -> draggedWristRel
       isCrying ->
-        Offset(0.44f - sin(shiversPhase) * 0.05f, -0.32f + cos(shiversPhase) * 0.04f)
-      isRecoveringCry -> Offset(0.56f, -0.10f + floatCycle * 0.04f)
+        Offset(0.48f - sin(shiversPhase) * 0.04f, -0.22f + cos(shiversPhase) * 0.03f)
+      isRecoveringCry -> Offset(1.16f, 1.14f + floatCycle * 0.04f)
       isDancing ->
         Offset(
-          1.08f + sin(waveCyclePhase * 0.8f) * 0.32f,
-          0.02f + cos(waveCyclePhase * 1.6f) * 0.34f,
+          1.46f + sin(waveCyclePhase * 0.8f) * 0.18f,
+          0.52f + cos(waveCyclePhase * 1.6f) * 0.30f,
         )
       isScanning ->
-        Offset(1.12f, 0.06f - sin(speakingGesturePhase) * 0.14f)
-      reaction == AvatarReaction.SALUTE -> Offset(0.76f, -0.82f)
-      reaction == AvatarReaction.PEACE_POSE -> Offset(1.06f, -0.36f + floatCycle * 0.06f)
-      reaction == AvatarReaction.THUMBS_UP_CHEER -> Offset(1.04f, -0.26f + floatCycle * 0.06f)
-      reaction == AvatarReaction.SURPRISED -> Offset(1.24f, -0.44f)
+        Offset(1.46f, 0.82f - sin(speakingGesturePhase) * 0.12f)
+      reaction == AvatarReaction.SALUTE -> Offset(0.84f, -0.64f)
+      reaction == AvatarReaction.PEACE_POSE -> Offset(1.54f, -0.18f + floatCycle * 0.05f)
+      reaction == AvatarReaction.THUMBS_UP_CHEER -> Offset(1.56f, -0.06f + floatCycle * 0.05f)
+      reaction == AvatarReaction.SURPRISED -> Offset(1.56f, -0.24f)
       reaction == AvatarReaction.LAUGHING ->
-        Offset(0.64f - sin(waveCyclePhase) * 0.16f, 0.34f - abs(cos(waveCyclePhase)) * 0.16f)
-      reaction == AvatarReaction.SHY_POUT -> Offset(-0.32f, 0.50f)
-      reaction == AvatarReaction.HEART_EYES -> Offset(0.30f, 0.36f + floatCycle * 0.04f)
+        Offset(0.68f - sin(waveCyclePhase) * 0.08f, 1.04f - abs(cos(waveCyclePhase)) * 0.08f)
+      reaction == AvatarReaction.SHY_POUT -> Offset(0.34f, 1.08f)
+      reaction == AvatarReaction.HEART_EYES -> Offset(0.48f, 0.88f + floatCycle * 0.04f)
+      reaction == AvatarReaction.HIGH_FIVE_LEFT -> Offset(1.16f, 1.38f)
       isHappyWave ->
-        Offset(1.24f + sin(waveCyclePhase) * 0.24f, -0.52f + cos(waveCyclePhase) * 0.09f)
+        Offset(1.56f + sin(waveCyclePhase) * 0.18f, -0.32f + cos(waveCyclePhase) * 0.08f)
       robotState == RobotState.SPEAKING ->
-        Offset(
-          0.96f + sin(speakingGesturePhase) * (0.22f + smoothAmp * 0.24f),
-          0.26f - cos(speakingGesturePhase * 1.2f) * (0.20f + smoothAmp * 0.22f),
-        )
+        when (tutorExpression) {
+          TutorExpression.EXCITED, TutorExpression.PLAYFUL ->
+            Offset(
+              1.46f + sin(speakingGesturePhase) * (0.10f + smoothAmp * 0.12f),
+              0.72f - cos(speakingGesturePhase * 1.2f) * (0.18f + smoothAmp * 0.18f),
+            )
+          TutorExpression.ENCOURAGING ->
+            Offset(
+              1.50f + sin(speakingGesturePhase * 0.8f) * 0.06f,
+              0.56f - smoothAmp * 0.24f,
+            )
+          TutorExpression.THOUGHTFUL ->
+            Offset(
+              1.38f + sin(speakingGesturePhase) * 0.08f,
+              0.80f - cos(speakingGesturePhase) * 0.12f,
+            )
+          TutorExpression.EMPATHETIC, TutorExpression.AFFECTIONATE ->
+            Offset(0.76f, 0.90f + floatCycle * 0.04f)
+          TutorExpression.CURIOUS ->
+            Offset(
+              1.44f + sin(speakingGesturePhase * 0.9f) * 0.08f,
+              0.92f - smoothAmp * 0.14f,
+            )
+          TutorExpression.WARM_SMILE ->
+            Offset(
+              1.34f + sin(speakingGesturePhase) * (0.08f + smoothAmp * 0.10f),
+              1.04f - cos(speakingGesturePhase * 1.1f) * (0.14f + smoothAmp * 0.14f),
+            )
+        }
       robotState == RobotState.LISTENING ->
-        Offset(0.92f, 0.22f - sin(listenNodPhase) * 0.07f)
+        Offset(1.18f, 1.32f - sin(listenNodPhase) * 0.04f)
       robotState == RobotState.THINKING || idleMood == IdleHumanMood.THOUGHTFUL_CHIN_REST ->
-        Offset(0.42f, -0.22f + floatCycle * 0.03f)
+        Offset(0.46f, -0.18f + floatCycle * 0.03f)
       idleMood == IdleHumanMood.PLAYFUL_WINK_SMILE ->
-        Offset(1.18f + sin(waveCyclePhase * 0.7f) * 0.12f, -0.34f)
+        Offset(1.54f + sin(waveCyclePhase * 0.7f) * 0.10f, -0.20f)
       idleMood == IdleHumanMood.CURIOUS_GLANCE ->
-        Offset(1.14f, 0.06f + floatCycle * 0.06f)
+        Offset(1.38f, 1.04f + floatCycle * 0.05f)
       idleMood == IdleHumanMood.RELAXED_STRETCH_SWAY ->
-        Offset(1.32f, 0.08f - floatCycle * 0.16f)
+        Offset(1.62f, 0.84f - floatCycle * 0.12f)
       idleMood == IdleHumanMood.COACH_CLAP_ENCOURAGE ->
-        Offset(0.44f + abs(sin(speakingGesturePhase * 1.4f)) * 0.14f, 0.34f)
-      idleMood == IdleHumanMood.PATIENT_WATCHING -> Offset(0.40f, 0.52f)
+        Offset(0.42f + abs(sin(speakingGesturePhase * 1.4f)) * 0.16f, 0.90f)
+      idleMood == IdleHumanMood.PATIENT_WATCHING -> Offset(1.08f, 1.32f)
       else ->
         Offset(
-          0.88f - cos(headMicroSway * 1.6f) * 0.10f,
-          0.42f - sin(floatCycle * 1.5f) * 0.09f,
+          1.16f - cos(headMicroSway * 1.4f) * 0.04f,
+          1.38f - floatCycle * 0.04f,
         )
     }
 
@@ -672,9 +757,11 @@ fun Robot3DAvatar(
       isCrying -> Color(0xFF60A5FA)
       isScanning -> Color(0xFF2DD4BF)
       isDancing -> Color(0xFFC084FC)
-      reaction == AvatarReaction.HEART_EYES -> Color(0xFFF472B6)
+      reaction == AvatarReaction.HEART_EYES || tutorExpression == TutorExpression.AFFECTIONATE ->
+        Color(0xFFF472B6)
       reaction == AvatarReaction.SHY_POUT -> Color(0xFFFB7185)
-      reaction == AvatarReaction.SURPRISED -> Color(0xFFFBBF24)
+      reaction == AvatarReaction.SURPRISED || tutorExpression == TutorExpression.EXCITED ->
+        Color(0xFF38BDF8)
       robotState == RobotState.IDLE -> if (isFemale) Color(0xFF38BDF8) else Color(0xFF22D3EE)
       robotState == RobotState.LISTENING -> Color(0xFF34D399)
       robotState == RobotState.THINKING -> tertiary
@@ -685,7 +772,9 @@ fun Robot3DAvatar(
       isCrying -> Color(0xFF38BDF8)
       isScanning -> Color(0xFF38BDF8)
       isDancing -> Color(0xFFF472B6)
-      reaction == AvatarReaction.HEART_EYES -> Color(0xFFEC4899)
+      reaction == AvatarReaction.HEART_EYES || tutorExpression == TutorExpression.AFFECTIONATE ->
+        Color(0xFFEC4899)
+      tutorExpression == TutorExpression.EXCITED -> Color(0xFFFBBF24)
       isFemale -> Color(0xFFF472B6)
       else -> Color(0xFF818CF8)
     }
@@ -801,7 +890,7 @@ fun Robot3DAvatar(
                     draggedWristRel =
                       Offset(
                         ((startOffset.x - touchGeom.cx) / r).coerceIn(-2.2f, 2.2f),
-                        ((startOffset.y - touchGeom.shoulderY) / r).coerceIn(-1.9f, 1.7f),
+                        ((startOffset.y - touchGeom.shoulderY) / r).coerceIn(-1.6f, 2.0f),
                       )
                     GrabbedPart.LEFT_HAND
                   }
@@ -810,7 +899,7 @@ fun Robot3DAvatar(
                     draggedWristRel =
                       Offset(
                         ((startOffset.x - touchGeom.cx) / r).coerceIn(-2.2f, 2.2f),
-                        ((startOffset.y - touchGeom.shoulderY) / r).coerceIn(-1.9f, 1.7f),
+                        ((startOffset.y - touchGeom.shoulderY) / r).coerceIn(-1.6f, 2.0f),
                       )
                     GrabbedPart.RIGHT_HAND
                   }
@@ -840,7 +929,7 @@ fun Robot3DAvatar(
                 draggedWristRel =
                   Offset(
                     ((change.position.x - touchGeom.cx) / r).coerceIn(-2.2f, 2.2f),
-                    ((change.position.y - touchGeom.shoulderY) / r).coerceIn(-1.9f, 1.7f),
+                    ((change.position.y - touchGeom.shoulderY) / r).coerceIn(-1.6f, 2.0f),
                   )
               }
               GrabbedPart.BODY_OR_HEAD,
@@ -872,8 +961,8 @@ fun Robot3DAvatar(
       val cryShiverX = if (isCrying) sin(shiversPhase * 1.8f) * 2.5.dp.toPx() else 0f
       val danceBounceY = if (isDancing) -abs(sin(waveCyclePhase * 0.9f)) * 4.dp.toPx() else 0f
       val cx = w / 2f + cryShiverX
-      val cy = h * 0.31f + floatCycle * (h * 0.013f) + danceBounceY
-      val headR = minOf(w, h) * 0.218f
+      val cy = h * 0.295f + floatCycle * (h * 0.011f) + danceBounceY
+      val headR = minOf(w, h) * 0.198f
       touchGeom.cx = cx
       touchGeom.cy = cy
       touchGeom.headR = headR
@@ -1139,6 +1228,8 @@ fun Robot3DAvatar(
         val blushAlpha =
           when {
             reaction == AvatarReaction.SHY_POUT || reaction == AvatarReaction.HEART_EYES -> 0.56f
+            tutorExpression == TutorExpression.AFFECTIONATE -> 0.44f
+            tutorExpression == TutorExpression.EXCITED -> 0.38f + smoothAmp * 0.12f
             isCrying -> 0.38f
             isHappyWave || isDancing || reaction == AvatarReaction.LAUGHING -> 0.46f
             robotState == RobotState.SPEAKING -> 0.28f + smoothAmp * 0.14f
@@ -1147,8 +1238,9 @@ fun Robot3DAvatar(
           }
         val blushColor =
           when {
-            reaction == AvatarReaction.SHY_POUT || reaction == AvatarReaction.HEART_EYES ->
-              Color(0xFFFB7185)
+            reaction == AvatarReaction.SHY_POUT ||
+              reaction == AvatarReaction.HEART_EYES ||
+              tutorExpression == TutorExpression.AFFECTIONATE -> Color(0xFFFB7185)
             isFemale -> Color(0xFFF472B6)
             else -> signatureGlow
           }
@@ -1170,6 +1262,7 @@ fun Robot3DAvatar(
           headR = headR,
           robotState = robotState,
           idleMood = idleMood,
+          tutorExpression = tutorExpression,
           reaction = reaction,
           smoothAmp = smoothAmp,
           isFemale = isFemale,
@@ -1182,10 +1275,19 @@ fun Robot3DAvatar(
             reaction == AvatarReaction.CRYING_RECOVER ||
             reaction == AvatarReaction.PEACE_POSE ||
             reaction == AvatarReaction.THUMBS_UP_CHEER ||
-            robotState == RobotState.SPEAKING ||
             robotState == RobotState.LISTENING ||
+            (robotState == RobotState.SPEAKING &&
+              (tutorExpression == TutorExpression.WARM_SMILE ||
+                tutorExpression == TutorExpression.ENCOURAGING ||
+                tutorExpression == TutorExpression.EXCITED ||
+                tutorExpression == TutorExpression.PLAYFUL ||
+                tutorExpression == TutorExpression.AFFECTIONATE)) ||
             (robotState == RobotState.IDLE &&
-              (idleMood == IdleHumanMood.PLAYFUL_WINK_SMILE ||
+              (tutorExpression == TutorExpression.EXCITED ||
+                tutorExpression == TutorExpression.ENCOURAGING ||
+                tutorExpression == TutorExpression.PLAYFUL ||
+                tutorExpression == TutorExpression.AFFECTIONATE ||
+                idleMood == IdleHumanMood.PLAYFUL_WINK_SMILE ||
                 idleMood == IdleHumanMood.PATIENT_WATCHING))
 
         drawSoulfulRobotEye(
@@ -1196,6 +1298,7 @@ fun Robot3DAvatar(
           glowColor = signatureGlow,
           accentColor = trimAccent,
           isSmiling = isSmilingEyes,
+          tutorExpression = tutorExpression,
           reaction = reaction,
           isFemale = isFemale,
           isLeftEye = true,
@@ -1208,6 +1311,7 @@ fun Robot3DAvatar(
           glowColor = signatureGlow,
           accentColor = trimAccent,
           isSmiling = isSmilingEyes,
+          tutorExpression = tutorExpression,
           reaction = reaction,
           isFemale = isFemale,
           isLeftEye = false,
@@ -1248,6 +1352,7 @@ fun Robot3DAvatar(
           headR = headR,
           robotState = robotState,
           idleMood = idleMood,
+          tutorExpression = tutorExpression,
           reaction = reaction,
           smoothAmp = smoothAmp,
           visemePhase = speakingGesturePhase,
@@ -1261,12 +1366,12 @@ fun Robot3DAvatar(
       val shoulderAnchorOffset = yaw * headR * 0.12f
       val leftShoulder =
         Offset(
-          cx - headR * (if (isFemale) 0.96f else 1.08f) + shoulderAnchorOffset,
+          cx - headR * (if (isFemale) 1.00f else 1.10f) + shoulderAnchorOffset,
           shoulderY + headR * 0.22f,
         )
       val rightShoulder =
         Offset(
-          cx + headR * (if (isFemale) 0.96f else 1.08f) + shoulderAnchorOffset,
+          cx + headR * (if (isFemale) 1.00f else 1.10f) + shoulderAnchorOffset,
           shoulderY + headR * 0.22f,
         )
 
@@ -1275,8 +1380,8 @@ fun Robot3DAvatar(
       val desiredRightWrist =
         Offset(cx + rightWristRel.x * headR + px * 0.14f, shoulderY + rightWristRel.y * headR)
 
-      val upperArmLen = headR * 0.80f
-      val forearmLen = headR * 0.76f
+      val upperArmLen = headR * 0.64f
+      val forearmLen = headR * 0.62f
       val (leftElbow, leftWrist) =
         solveTwoBoneArmIK(
           shoulder = leftShoulder,
@@ -1301,12 +1406,12 @@ fun Robot3DAvatar(
 
       val leftSpeakingFingerPulse =
         if (robotState == RobotState.SPEAKING)
-          (0.48f + smoothAmp * 0.48f + sin(speakingGesturePhase) * 0.12f).coerceIn(0.25f, 1f)
-        else 0.32f
+          (0.42f + smoothAmp * 0.44f + sin(speakingGesturePhase) * 0.10f).coerceIn(0.25f, 1f)
+        else 0.30f
       val rightSpeakingFingerPulse =
         if (robotState == RobotState.SPEAKING)
-          (0.52f + smoothAmp * 0.48f + cos(speakingGesturePhase) * 0.12f).coerceIn(0.25f, 1f)
-        else 0.34f
+          (0.50f + smoothAmp * 0.46f + cos(speakingGesturePhase) * 0.12f).coerceIn(0.25f, 1f)
+        else 0.32f
 
       val rightGesturePose =
         when {
@@ -1317,13 +1422,21 @@ fun Robot3DAvatar(
           robotState == RobotState.THINKING ||
             (robotState == RobotState.IDLE && idleMood == IdleHumanMood.THOUGHTFUL_CHIN_REST) ->
             HandGesturePose.THINKING_CHIN
-          robotState == RobotState.SPEAKING && smoothAmp > 0.45f -> HandGesturePose.POINT_EXPLAIN
+          robotState == RobotState.SPEAKING && tutorExpression == TutorExpression.ENCOURAGING ->
+            HandGesturePose.THUMBS_UP
+          robotState == RobotState.SPEAKING &&
+            (tutorExpression == TutorExpression.THOUGHTFUL || smoothAmp > 0.48f) ->
+            HandGesturePose.POINT_EXPLAIN
+          robotState == RobotState.SPEAKING && tutorExpression == TutorExpression.EXCITED ->
+            HandGesturePose.OPEN_WAVE
           else -> HandGesturePose.NATURAL_RELAXED
         }
 
       val leftGesturePose =
         when {
           isDoubleCheerTap || reaction == AvatarReaction.HIGH_FIVE_LEFT || isDancing ->
+            HandGesturePose.OPEN_WAVE
+          robotState == RobotState.SPEAKING && tutorExpression == TutorExpression.EXCITED ->
             HandGesturePose.OPEN_WAVE
           else -> HandGesturePose.NATURAL_RELAXED
         }
@@ -1346,9 +1459,9 @@ fun Robot3DAvatar(
               reaction == AvatarReaction.SURPRISED -> 0.96f
             reaction == AvatarReaction.LAUGHING || isDancing -> 0.85f
             robotState == RobotState.SPEAKING -> leftSpeakingFingerPulse
-            robotState == RobotState.LISTENING -> 0.48f
+            robotState == RobotState.LISTENING -> 0.42f
             idleMood == IdleHumanMood.RELAXED_STRETCH_SWAY -> 0.72f
-            else -> 0.38f + floatCycle * 0.08f
+            else -> 0.34f + floatCycle * 0.06f
           },
         gesturePose = leftGesturePose,
         waveTiltDeg =
@@ -1356,9 +1469,9 @@ fun Robot3DAvatar(
             isDoubleCheerTap || reaction == AvatarReaction.HIGH_FIVE_LEFT -> -sin(waveCyclePhase) * 20f
             isDancing -> -sin(waveCyclePhase * 1.1f) * 22f
             isCrying -> sin(shiversPhase) * 9f
-            robotState == RobotState.SPEAKING -> cos(speakingGesturePhase * 1.4f) * (8f + smoothAmp * 16f)
+            robotState == RobotState.SPEAKING -> cos(speakingGesturePhase * 1.3f) * (6f + smoothAmp * 12f)
             idleMood == IdleHumanMood.COACH_CLAP_ENCOURAGE -> sin(speakingGesturePhase * 1.4f) * 12f
-            else -> floatCycle * 6f
+            else -> floatCycle * 4f
           },
       )
 
@@ -1378,13 +1491,13 @@ fun Robot3DAvatar(
             isHappyWave || reaction == AvatarReaction.SURPRISED -> 0.96f
             reaction == AvatarReaction.LAUGHING || isDancing -> 0.85f
             robotState == RobotState.SPEAKING -> rightSpeakingFingerPulse
-            robotState == RobotState.LISTENING -> 0.60f
+            robotState == RobotState.LISTENING -> 0.48f
             robotState == RobotState.THINKING ||
               (robotState == RobotState.IDLE && idleMood == IdleHumanMood.THOUGHTFUL_CHIN_REST) ->
               0.14f
             idleMood == IdleHumanMood.CURIOUS_GLANCE -> 0.78f
             idleMood == IdleHumanMood.RELAXED_STRETCH_SWAY -> 0.72f
-            else -> 0.40f - floatCycle * 0.08f
+            else -> 0.34f - floatCycle * 0.06f
           },
         gesturePose = rightGesturePose,
         waveTiltDeg =
@@ -1393,11 +1506,11 @@ fun Robot3DAvatar(
             isDancing -> sin(waveCyclePhase * 1.1f) * 22f
             reaction == AvatarReaction.SALUTE -> -18f
             isCrying -> -sin(shiversPhase) * 9f
-            robotState == RobotState.SPEAKING -> -sin(speakingGesturePhase * 1.4f) * (10f + smoothAmp * 18f)
+            robotState == RobotState.SPEAKING -> -sin(speakingGesturePhase * 1.3f) * (8f + smoothAmp * 15f)
             idleMood == IdleHumanMood.PLAYFUL_WINK_SMILE -> sin(waveCyclePhase * 0.8f) * 14f
-            idleMood == IdleHumanMood.CURIOUS_GLANCE -> 18f
+            idleMood == IdleHumanMood.CURIOUS_GLANCE -> 14f
             idleMood == IdleHumanMood.COACH_CLAP_ENCOURAGE -> -sin(speakingGesturePhase * 1.4f) * 12f
-            else -> -floatCycle * 6f
+            else -> -floatCycle * 4f
           },
       )
     }

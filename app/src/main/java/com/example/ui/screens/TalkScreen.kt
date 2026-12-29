@@ -100,6 +100,7 @@ import com.example.auth.signOut
 import com.example.data.PracticeScenarios
 import com.example.data.RobotState
 import com.example.data.SpeechSpeed
+import com.example.data.TutorExpression
 import com.example.data.TutorLevel
 import com.example.data.VoiceAccent
 import com.example.data.VoicePersona
@@ -175,16 +176,15 @@ fun TalkScreen(
     if (latest != null && !latest.isFromUser && latest.id != lastCelebratedMessageId && uiState.messages.size > 1) {
       lastCelebratedMessageId = latest.id
       val lower = latest.spokenText.lowercase()
-      val isPraise =
-        lower.contains("great") ||
-          lower.contains("awesome") ||
-          lower.contains("excellent") ||
-          lower.contains("well done") ||
-          lower.contains("bravo") ||
-          lower.contains("fantastic") ||
-          lower.contains("amazing") ||
-          lower.contains("perfect")
-      if (isPraise) {
+      val isBigPraise =
+        latest.expression == TutorExpression.EXCITED &&
+          (lower.contains("great") ||
+            lower.contains("awesome") ||
+            lower.contains("excellent") ||
+            lower.contains("bravo") ||
+            lower.contains("fantastic") ||
+            lower.contains("amazing"))
+      if (isBigPraise) {
         celebrationReaction = AvatarReaction.THUMBS_UP_CHEER
         celebrationNonce++
       }
@@ -291,6 +291,7 @@ fun TalkScreen(
       partialTranscript = uiState.partialTranscript,
       masteryLabel = uiState.masteryStage.label,
       voicePersona = uiState.preferences.voicePersona,
+      tutorExpression = uiState.activeExpression,
       isUserTyping = draftText.isNotBlank(),
       celebrationReaction = celebrationReaction,
       celebrationNonce = celebrationNonce,

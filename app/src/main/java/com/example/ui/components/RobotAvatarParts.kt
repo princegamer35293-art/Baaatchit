@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.dp
 import com.example.data.RobotState
+import com.example.data.TutorExpression
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -72,7 +73,7 @@ internal fun solveTwoBoneArmIK(
   val dx = targetWrist.x - shoulder.x
   val dy = targetWrist.y - shoulder.y
   val rawDist = hypot(dx, dy).coerceAtLeast(1f)
-  val minDist = abs(upperLen - foreLen) + 4f
+  val minDist = maxOf(abs(upperLen - foreLen) + 4f, (upperLen + foreLen) * 0.34f)
   val maxDist = (upperLen + foreLen) * 0.992f
   val clampedDist = rawDist.coerceIn(minDist, maxDist)
 
@@ -87,8 +88,8 @@ internal fun solveTwoBoneArmIK(
   val proj = upperLen * cosAngle
   val height = sqrt((upperLen * upperLen - proj * proj).coerceAtLeast(0f))
 
-  // Anatomical outward-downward elbow bend so arms never invert awkwardly
-  val hint = Offset(if (isRightSide) 1f else -1f, 0.45f)
+  // Anatomical outward-downward elbow bend so arms extend smoothly and never fold awkwardly
+  val hint = Offset(if (isRightSide) 1f else -1f, 0.28f)
   val n1 = Offset(-uy, ux)
   val n2 = Offset(uy, -ux)
   val bendNormal = if (n1.x * hint.x + n1.y * hint.y >= n2.x * hint.x + n2.y * hint.y) n1 else n2
@@ -751,6 +752,7 @@ internal fun DrawScope.drawLuminousBrows(
   headR: Float,
   robotState: RobotState,
   idleMood: IdleHumanMood,
+  tutorExpression: TutorExpression,
   reaction: AvatarReaction,
   smoothAmp: Float,
   isFemale: Boolean,
@@ -772,8 +774,18 @@ internal fun DrawScope.drawLuminousBrows(
         reaction == AvatarReaction.HIGH_FIVE_LEFT ||
         reaction == AvatarReaction.HIGH_FIVE_RIGHT -> -headR * 0.055f
       robotState == RobotState.LISTENING -> -headR * (0.036f + smoothAmp * 0.025f)
-      robotState == RobotState.SPEAKING -> -headR * (0.010f + 0.045f * smoothAmp)
       robotState == RobotState.THINKING -> -headR * 0.02f
+      robotState == RobotState.SPEAKING || tutorExpression != TutorExpression.WARM_SMILE ->
+        when (tutorExpression) {
+          TutorExpression.EXCITED -> -headR * (0.048f + 0.040f * smoothAmp)
+          TutorExpression.ENCOURAGING -> -headR * (0.038f + 0.032f * smoothAmp)
+          TutorExpression.CURIOUS -> -headR * (0.034f + 0.028f * smoothAmp)
+          TutorExpression.PLAYFUL -> -headR * (0.030f + 0.028f * smoothAmp)
+          TutorExpression.AFFECTIONATE -> -headR * (0.032f + 0.022f * smoothAmp)
+          TutorExpression.EMPATHETIC -> -headR * 0.012f
+          TutorExpression.THOUGHTFUL -> -headR * 0.010f
+          TutorExpression.WARM_SMILE -> -headR * (0.016f + 0.038f * smoothAmp)
+        }
       robotState == RobotState.IDLE && idleMood == IdleHumanMood.CURIOUS_GLANCE -> -headR * 0.042f
       robotState == RobotState.IDLE && idleMood == IdleHumanMood.PATIENT_WATCHING -> -headR * 0.028f
       else -> 0f
@@ -786,8 +798,18 @@ internal fun DrawScope.drawLuminousBrows(
       robotState == RobotState.THINKING ||
         (robotState == RobotState.IDLE && idleMood == IdleHumanMood.THOUGHTFUL_CHIN_REST) ->
         headR * 0.038f
-      robotState == RobotState.IDLE && idleMood == IdleHumanMood.CURIOUS_GLANCE -> -headR * 0.038f
       robotState == RobotState.LISTENING -> -headR * 0.022f
+      robotState == RobotState.SPEAKING || tutorExpression != TutorExpression.WARM_SMILE ->
+        when (tutorExpression) {
+          TutorExpression.CURIOUS -> -headR * 0.048f
+          TutorExpression.PLAYFUL -> -headR * 0.042f
+          TutorExpression.THOUGHTFUL -> headR * 0.034f
+          TutorExpression.EMPATHETIC -> -headR * 0.050f
+          TutorExpression.AFFECTIONATE -> -headR * 0.032f
+          TutorExpression.EXCITED -> -headR * 0.028f
+          else -> -headR * 0.016f
+        }
+      robotState == RobotState.IDLE && idleMood == IdleHumanMood.CURIOUS_GLANCE -> -headR * 0.038f
       else -> -headR * 0.015f
     }
   val rightInner =
@@ -798,8 +820,18 @@ internal fun DrawScope.drawLuminousBrows(
       robotState == RobotState.THINKING ||
         (robotState == RobotState.IDLE && idleMood == IdleHumanMood.THOUGHTFUL_CHIN_REST) ->
         -headR * 0.05f
-      robotState == RobotState.IDLE && idleMood == IdleHumanMood.CURIOUS_GLANCE -> headR * 0.022f
       robotState == RobotState.LISTENING -> -headR * 0.022f
+      robotState == RobotState.SPEAKING || tutorExpression != TutorExpression.WARM_SMILE ->
+        when (tutorExpression) {
+          TutorExpression.CURIOUS -> headR * 0.026f
+          TutorExpression.PLAYFUL -> headR * 0.028f
+          TutorExpression.THOUGHTFUL -> headR * 0.034f
+          TutorExpression.EMPATHETIC -> -headR * 0.050f
+          TutorExpression.AFFECTIONATE -> -headR * 0.032f
+          TutorExpression.EXCITED -> -headR * 0.028f
+          else -> -headR * 0.016f
+        }
+      robotState == RobotState.IDLE && idleMood == IdleHumanMood.CURIOUS_GLANCE -> headR * 0.022f
       else -> -headR * 0.015f
     }
 
@@ -847,18 +879,26 @@ internal fun DrawScope.drawSoulfulRobotEye(
   glowColor: Color,
   accentColor: Color,
   isSmiling: Boolean,
+  tutorExpression: TutorExpression,
   reaction: AvatarReaction,
   isFemale: Boolean,
   isLeftEye: Boolean,
 ) {
   val sizeScale =
-    when (reaction) {
-      AvatarReaction.SURPRISED -> 1.24f
-      AvatarReaction.HOLO_SCAN -> 1.12f
+    when {
+      reaction == AvatarReaction.SURPRISED -> 1.24f
+      reaction == AvatarReaction.HOLO_SCAN -> 1.12f
+      reaction == AvatarReaction.NONE && tutorExpression == TutorExpression.EXCITED -> 1.12f
+      reaction == AvatarReaction.NONE && tutorExpression == TutorExpression.CURIOUS ->
+        if (isLeftEye) 1.10f else 1.01f
+      reaction == AvatarReaction.NONE && tutorExpression == TutorExpression.THOUGHTFUL -> 0.94f
       else -> 1f
     }
+  val verticalFocusScale =
+    if (reaction == AvatarReaction.NONE && tutorExpression == TutorExpression.THOUGHTFUL) 0.86f
+    else 1f
   val w = eyeR * 1.95f * sizeScale
-  val h = eyeR * 1.60f * blinkScale * sizeScale
+  val h = eyeR * 1.60f * blinkScale * sizeScale * verticalFocusScale
 
   if (reaction == AvatarReaction.CRYING) {
     val tipX = if (isLeftEye) center.x + w * 0.30f else center.x - w * 0.30f
@@ -1009,6 +1049,17 @@ internal fun DrawScope.drawSoulfulRobotEye(
       radius = eyeR * 0.11f,
       center = irisCenter + Offset(eyeR * 0.25f, eyeR * 0.22f),
     )
+    if (reaction == AvatarReaction.NONE &&
+      (tutorExpression == TutorExpression.EXCITED || tutorExpression == TutorExpression.AFFECTIONATE)
+    ) {
+      drawCircle(
+        color =
+          if (tutorExpression == TutorExpression.AFFECTIONATE) Color(0xFFFBCFE8)
+          else Color(0xFFFEF08A),
+        radius = eyeR * 0.12f,
+        center = irisCenter + Offset(eyeR * 0.30f, -eyeR * 0.26f),
+      )
+    }
   }
 
   if (isFemale) {
@@ -1131,6 +1182,7 @@ internal fun DrawScope.drawLuminousMouth(
   headR: Float,
   robotState: RobotState,
   idleMood: IdleHumanMood,
+  tutorExpression: TutorExpression,
   reaction: AvatarReaction,
   smoothAmp: Float,
   visemePhase: Float,
@@ -1240,30 +1292,113 @@ internal fun DrawScope.drawLuminousMouth(
   when (robotState) {
     RobotState.SPEAKING -> {
       if (smoothAmp < 0.06f) {
-        val curve = headR * 0.072f
-        drawPath(
-          path =
-            Path().apply {
-              moveTo(center.x - mouthW * 0.44f, center.y - curve * 0.16f)
-              quadraticTo(
-                center.x,
-                center.y + curve,
-                center.x + mouthW * 0.44f,
-                center.y - curve * 0.16f,
-              )
-            },
-          color = glowColor,
-          style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round),
-        )
+        when (tutorExpression) {
+          TutorExpression.PLAYFUL -> {
+            drawPath(
+              path =
+                Path().apply {
+                  moveTo(center.x - mouthW * 0.38f, center.y + headR * 0.01f)
+                  quadraticTo(center.x, center.y + headR * 0.085f, center.x + mouthW * 0.44f, center.y - headR * 0.05f)
+                },
+              color = glowColor,
+              style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round),
+            )
+          }
+          TutorExpression.CURIOUS -> {
+            drawCircle(
+              color = glowColor,
+              radius = headR * 0.050f,
+              center = center + Offset(headR * 0.01f, headR * 0.015f),
+              style = Stroke(width = 2.4.dp.toPx()),
+            )
+          }
+          TutorExpression.THOUGHTFUL -> {
+            drawPath(
+              path =
+                Path().apply {
+                  moveTo(center.x - mouthW * 0.30f, center.y + headR * 0.01f)
+                  quadraticTo(center.x + mouthW * 0.05f, center.y - headR * 0.02f, center.x + mouthW * 0.32f, center.y + headR * 0.01f)
+                },
+              color = glowColor,
+              style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
+            )
+          }
+          TutorExpression.EXCITED -> {
+            val curve = headR * 0.135f
+            val smilePath =
+              Path().apply {
+                moveTo(center.x - mouthW * 0.46f, center.y - curve * 0.16f)
+                quadraticTo(center.x, center.y + curve * 0.10f, center.x + mouthW * 0.46f, center.y - curve * 0.16f)
+                quadraticTo(center.x, center.y + curve * 1.10f, center.x - mouthW * 0.46f, center.y - curve * 0.16f)
+                close()
+              }
+            drawPath(path = smilePath, brush = Brush.verticalGradient(listOf(Color.White, glowColor)))
+          }
+          else -> {
+            val curve =
+              when (tutorExpression) {
+                TutorExpression.ENCOURAGING, TutorExpression.AFFECTIONATE -> headR * 0.105f
+                TutorExpression.EMPATHETIC -> headR * 0.048f
+                else -> headR * 0.078f
+              }
+            drawPath(
+              path =
+                Path().apply {
+                  moveTo(center.x - mouthW * 0.44f, center.y - curve * 0.16f)
+                  quadraticTo(
+                    center.x,
+                    center.y + curve,
+                    center.x + mouthW * 0.44f,
+                    center.y - curve * 0.16f,
+                  )
+                },
+              color = glowColor,
+              style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round),
+            )
+          }
+        }
       } else {
         val roundness = (sin(visemePhase * 2.8f + smoothAmp * 3.1f) + 1f) / 2f
-        val openH = headR * (0.045f + smoothAmp * (0.145f + roundness * 0.045f))
-        val activeW = mouthW * (0.68f + (1f - roundness) * 0.34f)
+        val exprScaleH =
+          when (tutorExpression) {
+            TutorExpression.EXCITED -> 1.14f
+            TutorExpression.CURIOUS -> 1.05f
+            TutorExpression.EMPATHETIC, TutorExpression.THOUGHTFUL -> 0.86f
+            else -> 1f
+          }
+        val exprScaleW =
+          when (tutorExpression) {
+            TutorExpression.CURIOUS -> 0.82f
+            TutorExpression.EXCITED, TutorExpression.ENCOURAGING -> 1.08f
+            else -> 1f
+          }
+        val openH = headR * (0.045f + smoothAmp * (0.145f + roundness * 0.045f)) * exprScaleH
+        val activeW = mouthW * (0.68f + (1f - roundness) * 0.34f) * exprScaleW
+        val cornerLift =
+          when (tutorExpression) {
+            TutorExpression.EXCITED,
+            TutorExpression.ENCOURAGING,
+            TutorExpression.PLAYFUL,
+            TutorExpression.AFFECTIONATE -> -openH * 0.32f
+            TutorExpression.EMPATHETIC -> openH * 0.10f
+            else -> -openH * 0.10f
+          }
+        val rightCornerBias = if (tutorExpression == TutorExpression.PLAYFUL) -openH * 0.22f else 0f
         val mouthPath =
           Path().apply {
-            moveTo(center.x - activeW / 2f, center.y)
-            quadraticTo(center.x, center.y - openH * 0.38f, center.x + activeW / 2f, center.y)
-            quadraticTo(center.x, center.y + openH * 1.48f, center.x - activeW / 2f, center.y)
+            moveTo(center.x - activeW / 2f, center.y + cornerLift)
+            quadraticTo(
+              center.x,
+              center.y - openH * 0.35f,
+              center.x + activeW / 2f,
+              center.y + cornerLift + rightCornerBias,
+            )
+            quadraticTo(
+              center.x,
+              center.y + openH * 1.48f,
+              center.x - activeW / 2f,
+              center.y + cornerLift,
+            )
             close()
           }
         drawPath(
@@ -1296,8 +1431,17 @@ internal fun DrawScope.drawLuminousMouth(
     RobotState.IDLE,
     RobotState.LISTENING -> {
       if (robotState == RobotState.IDLE) {
-        when (idleMood) {
-          IdleHumanMood.THOUGHTFUL_CHIN_REST -> {
+        when {
+          tutorExpression == TutorExpression.CURIOUS || idleMood == IdleHumanMood.CURIOUS_GLANCE -> {
+            drawCircle(
+              color = glowColor,
+              radius = headR * 0.052f,
+              center = center + Offset(headR * 0.02f, headR * 0.02f),
+              style = Stroke(width = 2.4.dp.toPx()),
+            )
+            return
+          }
+          tutorExpression == TutorExpression.THOUGHTFUL || idleMood == IdleHumanMood.THOUGHTFUL_CHIN_REST -> {
             drawPath(
               path =
                 Path().apply {
@@ -1314,22 +1458,44 @@ internal fun DrawScope.drawLuminousMouth(
             )
             return
           }
-          IdleHumanMood.CURIOUS_GLANCE -> {
-            drawCircle(
+          tutorExpression == TutorExpression.PLAYFUL -> {
+            drawPath(
+              path =
+                Path().apply {
+                  moveTo(center.x - mouthW * 0.38f, center.y + headR * 0.01f)
+                  quadraticTo(
+                    center.x,
+                    center.y + headR * 0.095f,
+                    center.x + mouthW * 0.45f,
+                    center.y - headR * 0.055f,
+                  )
+                },
               color = glowColor,
-              radius = headR * 0.052f,
-              center = center + Offset(headR * 0.02f, headR * 0.02f),
-              style = Stroke(width = 2.4.dp.toPx()),
+              style = Stroke(width = 2.9.dp.toPx(), cap = StrokeCap.Round),
             )
             return
           }
-          else -> Unit
+          tutorExpression == TutorExpression.EXCITED -> {
+            val curve = headR * 0.135f
+            val smilePath =
+              Path().apply {
+                moveTo(center.x - mouthW * 0.46f, center.y - curve * 0.14f)
+                quadraticTo(center.x, center.y + curve * 0.12f, center.x + mouthW * 0.46f, center.y - curve * 0.14f)
+                quadraticTo(center.x, center.y + curve * 1.12f, center.x - mouthW * 0.46f, center.y - curve * 0.14f)
+                close()
+              }
+            drawPath(path = smilePath, brush = Brush.verticalGradient(listOf(Color.White, glowColor)))
+            return
+          }
         }
       }
 
       val curve =
         when {
           robotState == RobotState.LISTENING -> headR * 0.115f
+          tutorExpression == TutorExpression.ENCOURAGING || tutorExpression == TutorExpression.AFFECTIONATE ->
+            headR * 0.120f
+          tutorExpression == TutorExpression.EMPATHETIC -> headR * 0.055f
           idleMood == IdleHumanMood.PLAYFUL_WINK_SMILE -> headR * 0.125f
           idleMood == IdleHumanMood.PATIENT_WATCHING -> headR * 0.10f
           else -> headR * 0.085f

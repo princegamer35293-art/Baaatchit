@@ -72,6 +72,24 @@ enum class RobotState {
   SPEAKING,
 }
 
+enum class TutorExpression(val label: String) {
+  WARM_SMILE("Warm & Friendly"),
+  ENCOURAGING("Proud & Encouraging"),
+  CURIOUS("Curious & Attentive"),
+  THOUGHTFUL("Focused Coaching"),
+  EXCITED("Excited & Upbeat"),
+  PLAYFUL("Playful & Fun"),
+  EMPATHETIC("Gentle & Supportive"),
+  AFFECTIONATE("Warm & Appreciative");
+
+  companion object {
+    fun fromApiValue(raw: String?): TutorExpression {
+      val clean = raw.orEmpty().trim().uppercase()
+      return entries.firstOrNull { it.name == clean } ?: WARM_SMILE
+    }
+  }
+}
+
 data class PracticeScenario(
   val id: String,
   val title: String,
@@ -80,7 +98,13 @@ data class PracticeScenario(
   val openingLine: String,
   val openingHinglish: String,
   val systemContext: String,
-)
+) {
+  fun openingLineFor(persona: VoicePersona): String =
+    openingLine.replace("Nova", persona.tutorName)
+
+  fun openingHinglishFor(persona: VoicePersona): String =
+    openingHinglish.replace("Nova", persona.tutorName)
+}
 
 object PracticeScenarios {
   val all: List<PracticeScenario> =
@@ -169,6 +193,7 @@ data class TutorReply(
   val grammarTip: String = "",
   val vocabularyWord: String = "",
   val vocabularyMeaning: String = "",
+  val expression: TutorExpression = TutorExpression.WARM_SMILE,
 )
 
 data class ChatMessage(
@@ -179,6 +204,7 @@ data class ChatMessage(
   val grammarTip: String = "",
   val vocabularyWord: String = "",
   val vocabularyMeaning: String = "",
+  val expression: TutorExpression = TutorExpression.WARM_SMILE,
   val isSaved: Boolean = false,
   val showExplanation: Boolean = false,
 )

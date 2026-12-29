@@ -16,6 +16,7 @@ import com.example.data.PracticeScenarios
 import com.example.data.RobotState
 import com.example.data.SavedPhraseDoc
 import com.example.data.SpeechSpeed
+import com.example.data.TutorExpression
 import com.example.data.TutorGender
 import com.example.data.TutorLevel
 import com.example.data.TutorPreferences
@@ -30,6 +31,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -53,6 +55,7 @@ sealed interface CloudUiState<out T> {
 data class TutorUiState(
   val messages: List<ChatMessage> = emptyList(),
   val robotState: RobotState = RobotState.IDLE,
+  val activeExpression: TutorExpression = TutorExpression.WARM_SMILE,
   val partialTranscript: String = "",
   val voiceAmplitude: Float = 0f,
   val preferences: TutorPreferences = TutorPreferences(),
@@ -76,11 +79,13 @@ class TutorViewModel(
   private var sessionId: String = UUID.randomUUID().toString()
   private var hasMicPermission: Boolean = false
   private var activeSpeakJob: Job? = null
+  private var expressionResetJob: Job? = null
   private var historyHydrated: Boolean = false
 
   private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
   private val _isThinking = MutableStateFlow(false)
   private val _isSynthesizingVoice = MutableStateFlow(false)
+  private val _activeExpression = MutableStateFlow(TutorExpression.WARM_SMILE)
   private val _liveCallSessionActive = MutableStateFlow(false)
   private val _errorMessage = MutableStateFlow<String?>(null)
   private val _infoBanner = MutableStateFlow<String?>(null)
@@ -149,6 +154,7 @@ class TutorViewModel(
         voiceFlow,
         savedPhrasesState,
         chatHistoryState,
+        _activeExpression,
       ) { values ->
         @Suppress("UNCHECKED_CAST")
         val msgs = values[0] as List<ChatMessage>
@@ -163,6 +169,7 @@ class TutorViewModel(
         val phrasesState = values[8] as CloudUiState<List<SavedPhraseDoc>>
         @Suppress("UNCHECKED_CAST")
         val historyState = values[9] as CloudUiState<List<ChatTurnDoc>>
+        val expr = values[10] as TutorExpression
 
         val savedWordsCount = (phrasesState as? CloudUiState.Success)?.data?.size ?: 0
         val cloudUserTurns =
@@ -179,9 +186,17 @@ class TutorViewModel(
             else -> RobotState.IDLE
           }
 
+        val resolvedExpression =
+          when (robotState) {
+            RobotState.LISTENING -> TutorExpression.CURIOUS
+            RobotState.THINKING -> TutorExpression.THOUGHTFUL
+            else -> expr
+          }
+
         TutorUiState(
           messages = msgs,
           robotState = robotState,
+          activeExpression = resolvedExpression,
           partialTranscript = voice.partialTranscript,
           voiceAmplitude = voice.voiceAmplitude,
           preferences = prefs,
@@ -260,23 +275,45 @@ class TutorViewModel(
           _preferences.value = prefs
           if (firstInit) {
             val scenario = PracticeScenarios.findById(prefs.selectedScenarioId)
-            seedOpeningMessage(scenario)
-            launch { aiSpeechService.prewarmSpeech(scenario.openingLine, prefs.voicePersona) }
+            val greetingText = scenario.openingLineFor(prefs.voicePersona)
+            seedOpeningMessage(scenario, prefs)
+            launch { aiSpeechService.prewarmSpeech(greetingText, prefs.voicePersona) }
           }
         }
     }
   }
 
-  private fun seedOpeningMessage(scenario: PracticeScenario) {
+  private fun seedOpeningMessage(
+    scenario: PracticeScenario,
+    prefs: TutorPreferences = _preferences.value,
+  ) {
+    _activeExpression.value = TutorExpression.WARM_SMILE
     _messages.value =
       listOf(
         ChatMessage(
           isFromUser = false,
-          spokenText = scenario.openingLine,
-          hinglishExplanation = scenario.openingHinglish,
-          showExplanation = _preferences.value.explainInHinglish,
+          spokenText = scenario.openingLineFor(prefs.voicePersona),
+          hinglishExplanation = scenario.openingHinglishFor(prefs.voicePersona),
+          expression = TutorExpression.WARM_SMILE,
+          showExplanation = prefs.explainInHinglish,
         )
       )
+  }
+
+  private fun setConversationExpression(expression: TutorExpression) {
+    expressionResetJob?.cancel()
+    _activeExpression.value = expression
+  }
+
+  private fun scheduleExpressionSoftReset() {
+    expressionResetJob?.cancel()
+    expressionResetJob =
+      viewModelScope.launch {
+        delay(3600L)
+        if (!_isThinking.value && !voiceEngine.isSpeaking.value) {
+          _activeExpression.value = TutorExpression.WARM_SMILE
+        }
+      }
   }
 
   private fun currentSavedWords(): List<String> =
@@ -428,6 +465,7 @@ class TutorViewModel(
                   if (msg.id == placeholderMsg.id) msg.copy(spokenText = transcript) else msg
                 }
             },
+            onExpressionReady = { expr -> setConversationExpression(expr) },
             onSpokenReplyReady = { spoken ->
               earlySpokenText = spoken
               earlySpeechDeferred = async {
@@ -436,6 +474,7 @@ class TutorViewModel(
             },
           )
 
+        setConversationExpression(reply.expression)
         val finalTranscript =
           reply.userTranscript.ifBlank { resolvedTranscript }.ifBlank { "Voice message" }
 
@@ -452,6 +491,7 @@ class TutorViewModel(
             grammarTip = reply.grammarTip,
             vocabularyWord = reply.vocabularyWord,
             vocabularyMeaning = reply.vocabularyMeaning,
+            expression = reply.expression,
             showExplanation = prefs.explainInHinglish,
           )
 
@@ -496,7 +536,7 @@ class TutorViewModel(
         _isThinking.value = false
         _liveCallSessionActive.value = false
         _errorMessage.value =
-          "Nova took too long to respond. Check your internet connection and tap to retry."
+          "${prefs.voicePersona.tutorName} took too long to respond. Check your internet connection and tap to retry."
       } catch (e: CancellationException) {
         earlySpeechDeferred?.cancel()
         if (resolvedTranscript.isBlank()) {
@@ -512,7 +552,8 @@ class TutorViewModel(
         Log.e(TAG, "Audio tutor response error", e)
         _isThinking.value = false
         _liveCallSessionActive.value = false
-        _errorMessage.value = e.localizedMessage ?: "Failed to connect to Nova AI tutor."
+        _errorMessage.value =
+          e.localizedMessage ?: "Failed to connect to ${prefs.voicePersona.tutorName} AI tutor."
       }
     }
   }
@@ -555,6 +596,7 @@ class TutorViewModel(
             learnerName = learnerName,
             savedVocabulary = savedVocab,
             explainInHinglish = prefs.explainInHinglish,
+            onExpressionReady = { expr -> setConversationExpression(expr) },
             onSpokenReplyReady = { spoken ->
               earlySpokenText = spoken
               earlySpeechDeferred = async {
@@ -563,6 +605,7 @@ class TutorViewModel(
             },
           )
 
+        setConversationExpression(reply.expression)
         val robotMsg =
           ChatMessage(
             isFromUser = false,
@@ -571,6 +614,7 @@ class TutorViewModel(
             grammarTip = reply.grammarTip,
             vocabularyWord = reply.vocabularyWord,
             vocabularyMeaning = reply.vocabularyMeaning,
+            expression = reply.expression,
             showExplanation = prefs.explainInHinglish,
           )
 
@@ -606,7 +650,7 @@ class TutorViewModel(
         _isThinking.value = false
         _liveCallSessionActive.value = false
         _errorMessage.value =
-          "Nova took too long to respond. Check your internet connection and tap to retry."
+          "${prefs.voicePersona.tutorName} took too long to respond. Check your internet connection and tap to retry."
       } catch (e: CancellationException) {
         earlySpeechDeferred?.cancel()
         _isThinking.value = false
@@ -616,7 +660,8 @@ class TutorViewModel(
         Log.e(TAG, "Tutor response error", e)
         _isThinking.value = false
         _liveCallSessionActive.value = false
-        _errorMessage.value = e.localizedMessage ?: "Failed to connect to Nova AI tutor."
+        _errorMessage.value =
+          e.localizedMessage ?: "Failed to connect to ${prefs.voicePersona.tutorName} AI tutor."
       }
     }
   }
@@ -661,6 +706,7 @@ class TutorViewModel(
       }
 
     val onDone: () -> Unit = {
+      scheduleExpressionSoftReset()
       if (autoListenAfter && _liveCallSessionActive.value && hasMicPermission) {
         startListeningInternal()
       }
@@ -680,6 +726,7 @@ class TutorViewModel(
 
   fun replayMessage(message: ChatMessage, slowMode: Boolean = false) {
     _liveCallSessionActive.value = false
+    setConversationExpression(message.expression)
     speakWithHumanAiVoiceAsync(message.spokenText, slowMode = slowMode, autoListenAfter = false)
   }
 
@@ -771,7 +818,10 @@ class TutorViewModel(
         repository.updatePreferenceFields(currentUserId, mapOf("selectedScenarioId" to scenario.id))
       }
       if (speakGreeting) {
-        speakWithHumanAiVoiceAsync(scenario.openingLine, autoListenAfter = false)
+        speakWithHumanAiVoiceAsync(
+          scenario.openingLineFor(_preferences.value.voicePersona),
+          autoListenAfter = false,
+        )
       }
     }
   }

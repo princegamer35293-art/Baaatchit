@@ -3,6 +3,7 @@ package com.example.ai
 import android.util.Log
 import com.example.data.ChatMessage
 import com.example.data.PracticeScenario
+import com.example.data.TutorExpression
 import com.example.data.TutorGender
 import com.example.data.TutorLevel
 import com.example.data.TutorReply
@@ -94,10 +95,15 @@ class GeminiTutorService {
               description =
                 "Exact words the learner spoke in audio (English/Hindi/Hinglish preserved faithfully). Empty string if text input."
             ),
+          "expression" to
+            Schema.string(
+              description =
+                "Emotional facial expression matching spokenReply. Must be exactly one of: WARM_SMILE, ENCOURAGING, CURIOUS, THOUGHTFUL, EXCITED, PLAYFUL, EMPATHETIC, AFFECTIONATE."
+            ),
           "spokenReply" to
             Schema.string(
               description =
-                "Warm, human-like conversational English reply spoken aloud by Nova (1-3 natural sentences with contractions, ending with an engaging question). Plain spoken text without markdown or emojis."
+                "Warm, human-like conversational English reply spoken aloud by the tutor (1-3 natural sentences with contractions, ending with an engaging question). Plain spoken text without markdown or emojis."
             ),
           "hinglishExplanation" to
             Schema.string(
@@ -121,6 +127,7 @@ class GeminiTutorService {
       optionalProperties =
         listOf(
           "userTranscript",
+          "expression",
           "hinglishExplanation",
           "grammarTip",
           "vocabularyWord",
@@ -184,6 +191,7 @@ class GeminiTutorService {
       4. High-Impact Coaching: Gently upgrade Indian-English literal habits (e.g. 'myself Rahul' -> 'I'm Rahul', 'revert back' -> 'get back to you') and provide 1 'Good -> Pro English' upgrade in 'grammarTip' plus 1 practical idiom/word in 'vocabularyWord' & 'vocabularyMeaning' so they reach C1/C2 fluency fast.
       5. $explanationStyle
       6. Keep every JSON field brief and punchy (spokenReply: 1-3 short sentences; hinglishExplanation: 1-2 short sentences; grammarTip: <= 18 words; vocabularyMeaning: <= 18 words). Never pad with extra whitespace or newlines.
+      7. Always pick 'expression' to reflect the natural human emotion of 'spokenReply': EXCITED (big wins/enthusiasm), ENCOURAGING (praising/motivating progress), CURIOUS (asking questions/intrigued), THOUGHTFUL (explaining grammar/nuances), PLAYFUL (humor/light banter), EMPATHETIC (comforting/gently fixing mistakes), AFFECTIONATE (warm gratitude/kindness), or WARM_SMILE (relaxed friendliness).
       """.trimIndent()
 
     return content { text(prompt) }
@@ -308,6 +316,7 @@ class GeminiTutorService {
     learnerName: String,
     savedVocabulary: List<String>,
     explainInHinglish: Boolean,
+    onExpressionReady: ((TutorExpression) -> Unit)? = null,
     onSpokenReplyReady: ((String) -> Unit)? = null,
   ): TutorReply {
     val turnContent = content("user") { text(userMessage) }
@@ -322,6 +331,7 @@ class GeminiTutorService {
       savedVocabulary = savedVocabulary,
       explainInHinglish = explainInHinglish,
       onUserTranscriptReady = null,
+      onExpressionReady = onExpressionReady,
       onSpokenReplyReady = onSpokenReplyReady,
     )
   }
@@ -337,6 +347,7 @@ class GeminiTutorService {
     savedVocabulary: List<String>,
     explainInHinglish: Boolean,
     onUserTranscriptReady: ((String) -> Unit)? = null,
+    onExpressionReady: ((TutorExpression) -> Unit)? = null,
     onSpokenReplyReady: ((String) -> Unit)? = null,
   ): TutorReply {
     val turnContent =
@@ -357,6 +368,7 @@ class GeminiTutorService {
       savedVocabulary = savedVocabulary,
       explainInHinglish = explainInHinglish,
       onUserTranscriptReady = onUserTranscriptReady,
+      onExpressionReady = onExpressionReady,
       onSpokenReplyReady = onSpokenReplyReady,
     )
   }
@@ -409,6 +421,7 @@ class GeminiTutorService {
     savedVocabulary: List<String>,
     explainInHinglish: Boolean,
     onUserTranscriptReady: ((String) -> Unit)?,
+    onExpressionReady: ((TutorExpression) -> Unit)?,
     onSpokenReplyReady: ((String) -> Unit)?,
   ): TutorReply {
     val (historyContent, olderMemoryDigest) = buildNormalizedHistory(historyMessages)
@@ -444,12 +457,14 @@ class GeminiTutorService {
     }
 
     var emittedTranscript = false
+    var emittedExpression = false
     var emittedSpokenReply = false
     var latestPartialBuffer = ""
     var latestPartialTranscript = ""
 
     suspend fun streamStructured(model: GenerativeModel): String {
       emittedTranscript = false
+      emittedExpression = false
       emittedSpokenReply = false
       val chat = model.startChat(history = historyContent)
       val buffer = StringBuilder()
@@ -468,6 +483,13 @@ class GeminiTutorService {
                 if (latestPartialTranscript.isNotBlank()) {
                   onUserTranscriptReady(latestPartialTranscript)
                 }
+              }
+            }
+            if (!emittedExpression && onExpressionReady != null) {
+              val exprRaw = extractCompletedJsonStringField(snapshot, "expression")
+              if (!exprRaw.isNullOrBlank()) {
+                emittedExpression = true
+                onExpressionReady(TutorExpression.fromApiValue(exprRaw))
               }
             }
             if (!emittedSpokenReply && onSpokenReplyReady != null) {
@@ -490,6 +512,10 @@ class GeminiTutorService {
           partialObj.put(
             "userTranscript",
             extractCompletedJsonStringField(partial, "userTranscript").orEmpty(),
+          )
+          partialObj.put(
+            "expression",
+            extractCompletedJsonStringField(partial, "expression").orEmpty(),
           )
           partialObj.put("spokenReply", recoveredSpoken.trim())
           partialObj.put(
@@ -548,14 +574,20 @@ class GeminiTutorService {
       if (spokenReply.isBlank()) {
         throw IllegalStateException("${voicePersona.tutorName} could not form a spoken reply. Please try again.")
       }
+      val grammarTip = json.optString("grammarTip", "").trim()
+      val rawExpression = json.optString("expression", "").trim()
+      val resolvedExpression =
+        if (rawExpression.isNotBlank()) TutorExpression.fromApiValue(rawExpression)
+        else inferExpressionFromReply(spokenReply, grammarTip)
 
       TutorReply(
         userTranscript = json.optString("userTranscript", "").trim(),
         spokenReply = spokenReply,
         hinglishExplanation = json.optString("hinglishExplanation", "").trim(),
-        grammarTip = json.optString("grammarTip", "").trim(),
+        grammarTip = grammarTip,
         vocabularyWord = json.optString("vocabularyWord", "").trim(),
         vocabularyMeaning = json.optString("vocabularyMeaning", "").trim(),
+        expression = resolvedExpression,
       )
     } catch (e: org.json.JSONException) {
       Log.w(TAG, "Malformed JSON from model; recovering via partial fields or plain fallback", e)
@@ -597,16 +629,22 @@ class GeminiTutorService {
       val transcript =
         extractCompletedJsonStringField(partialJson, "userTranscript")?.trim().orEmpty()
           .ifBlank { partialTranscript }
+      val grammarTip = extractCompletedJsonStringField(partialJson, "grammarTip")?.trim().orEmpty()
+      val exprRaw = extractCompletedJsonStringField(partialJson, "expression")?.trim().orEmpty()
+      val resolvedExpr =
+        if (exprRaw.isNotBlank()) TutorExpression.fromApiValue(exprRaw)
+        else inferExpressionFromReply(partialSpoken, grammarTip)
       return TutorReply(
         userTranscript = transcript,
         spokenReply = partialSpoken,
         hinglishExplanation =
           extractCompletedJsonStringField(partialJson, "hinglishExplanation")?.trim().orEmpty(),
-        grammarTip = extractCompletedJsonStringField(partialJson, "grammarTip")?.trim().orEmpty(),
+        grammarTip = grammarTip,
         vocabularyWord =
           extractCompletedJsonStringField(partialJson, "vocabularyWord")?.trim().orEmpty(),
         vocabularyMeaning =
           extractCompletedJsonStringField(partialJson, "vocabularyMeaning")?.trim().orEmpty(),
+        expression = resolvedExpr,
       )
     }
 
@@ -645,14 +683,39 @@ class GeminiTutorService {
         .replace("*", "")
         .trim()
         .ifBlank {
-          throw IllegalStateException("Nova could not form a spoken reply. Please try again.")
+          throw IllegalStateException("${voicePersona.tutorName} could not form a spoken reply. Please try again.")
         }
 
     onSpokenReplyReady?.invoke(cleanReply)
     return TutorReply(
       userTranscript = partialTranscript,
       spokenReply = cleanReply,
+      expression = inferExpressionFromReply(cleanReply, ""),
     )
+  }
+
+  private fun inferExpressionFromReply(
+    spokenReply: String,
+    grammarTip: String,
+  ): TutorExpression {
+    val lower = spokenReply.lowercase()
+    return when {
+      lower.contains("haha") || lower.contains("funny") || lower.contains("joke") || lower.contains("fun") ->
+        TutorExpression.PLAYFUL
+      lower.contains("sorry") || lower.contains("worry") || lower.contains("tough") || lower.contains("no problem") ->
+        TutorExpression.EMPATHETIC
+      lower.contains("thank") || lower.contains("sweet") || lower.contains("appreciate") || lower.contains("miss") ->
+        TutorExpression.AFFECTIONATE
+      lower.contains("awesome") || lower.contains("fantastic") || lower.contains("woohoo") || lower.contains("wow") ->
+        TutorExpression.EXCITED
+      lower.contains("great job") || lower.contains("well done") || lower.contains("proud") || lower.contains("nice") ->
+        TutorExpression.ENCOURAGING
+      grammarTip.isNotBlank() && (lower.contains("instead") || lower.contains("try saying") || lower.contains("tip")) ->
+        TutorExpression.THOUGHTFUL
+      lower.endsWith("?") || lower.contains("tell me") || lower.contains("curious") || lower.contains("really?") ->
+        TutorExpression.CURIOUS
+      else -> TutorExpression.WARM_SMILE
+    }
   }
 
   private fun extractCompletedJsonStringField(jsonSoFar: String, fieldName: String): String? {
