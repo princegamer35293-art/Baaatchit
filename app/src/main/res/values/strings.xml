@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">RoboTutor</string>
+    <string name="tutor_name">Nova</string>
+    <string name="tutor_subtitle">AI Robot English Tutor</string>
+    <string name="nav_talk">Talk</string>
+    <string name="nav_practice">Practice</string>
+    <string name="nav_saved">Phrasebook</string>
+    <string name="status_idle">Ready to talk</string>
+    <string name="status_listening">Listening to you…</string>
+    <string name="status_thinking">Nova is thinking…</string>
+    <string name="status_speaking">Nova is speaking…</string>
+    <string name="mic_permission_title">Enable Microphone for Live Voice</string>
+    <string name="mic_permission_body">Nova listens to your spoken English to practice natural conversation and give gentle pronunciation &amp; grammar tips.</string>
+    <string name="mic_permission_allow">Allow Mic</string>
+    <string name="type_message_hint">Or type in English or Hinglish…</string>
+    <string name="live_mode_label">Live Call</string>
+    <string name="hinglish_helper_label">Hinglish Helper</string>
+    <string name="new_chat_label">New Session</string>
+    <string name="empty_saved_title">Your Phrasebook is empty</string>
+    <string name="empty_saved_body">Tap Save on any new vocabulary word or grammar tip while talking with Nova to practice it here anytime.</string>
+</resources>

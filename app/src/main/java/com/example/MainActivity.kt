@@ -1,0 +1,213 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.ai.configureAppCheck
+import com.example.ui.TutorViewModel
+import com.example.ui.screens.PhrasebookScreen
+import com.example.ui.screens.PracticeScreen
+import com.example.ui.screens.TalkScreen
+import com.example.ui.theme.RoboTutorTheme
+
+const val ROUTE_TALK = "talk"
+const val ROUTE_PRACTICE = "practice"
+const val ROUTE_PHRASEBOOK = "phrasebook"
+
+private data class NavDestinationItem(
+  val route: String,
+  val labelRes: Int,
+  val selectedIcon: ImageVector,
+  val unselectedIcon: ImageVector,
+  val testTag: String,
+)
+
+private val NAV_ITEMS =
+  listOf(
+    NavDestinationItem(
+      route = ROUTE_TALK,
+      labelRes = R.string.nav_talk,
+      selectedIcon = Icons.Filled.RecordVoiceOver,
+      unselectedIcon = Icons.Outlined.RecordVoiceOver,
+      testTag = "nav_talk",
+    ),
+    NavDestinationItem(
+      route = ROUTE_PRACTICE,
+      labelRes = R.string.nav_practice,
+      selectedIcon = Icons.Filled.AutoAwesome,
+      unselectedIcon = Icons.Outlined.AutoAwesome,
+      testTag = "nav_practice",
+    ),
+    NavDestinationItem(
+      route = ROUTE_PHRASEBOOK,
+      labelRes = R.string.nav_saved,
+      selectedIcon = Icons.Filled.Bookmark,
+      unselectedIcon = Icons.Outlined.BookmarkBorder,
+      testTag = "nav_saved",
+    ),
+  )
+
+class MainActivity : ComponentActivity() {
+  private val container by lazy { RoboTutorContainer(applicationContext) }
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+
+    // STEP 1: Configure App Check with launch intent before any UI or Firebase operations
+    configureAppCheck(this, intent)
+
+    enableEdgeToEdge()
+
+    setContent {
+      RoboTutorTheme {
+        val tutorViewModel: TutorViewModel =
+          viewModel(
+            factory =
+              TutorViewModel.factory(
+                repository = container.repository,
+                geminiService = container.geminiTutorService,
+                voiceEngine = container.voiceEngine,
+              )
+          )
+        RoboTutorAppShell(viewModel = tutorViewModel)
+      }
+    }
+  }
+}
+
+@Composable
+fun RoboTutorAppShell(viewModel: TutorViewModel) {
+  val navController = rememberNavController()
+  val navBackStackEntry by navController.currentBackStackEntryAsState()
+  val currentDestination = navBackStackEntry?.destination
+
+  val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val savedPhrases by viewModel.savedPhrases.collectAsStateWithLifecycle()
+  val recentHistory by viewModel.recentHistory.collectAsStateWithLifecycle()
+
+  fun navigateTo(route: String) {
+    navController.navigate(route) {
+      popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+      launchSingleTop = true
+      restoreState = true
+    }
+  }
+
+  BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val useRail = maxWidth >= 600.dp
+
+    Scaffold(
+      contentWindowInsets = WindowInsets.safeDrawing,
+      containerColor = MaterialTheme.colorScheme.background,
+      bottomBar = {
+        if (!useRail) {
+          NavigationBar {
+            NAV_ITEMS.forEach { item ->
+              val selected = currentDestination?.hierarchy?.any { it.route == item.route } == true
+              NavigationBarItem(
+                selected = selected,
+                onClick = { navigateTo(item.route) },
+                icon = {
+                  Icon(
+                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                    contentDescription = stringResource(item.labelRes),
+                  )
+                },
+                label = { Text(stringResource(item.labelRes)) },
+                modifier = Modifier.testTag(item.testTag),
+              )
+            }
+          }
+        }
+      },
+    ) { innerPadding ->
+      Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+        if (useRail) {
+          NavigationRail {
+            NAV_ITEMS.forEach { item ->
+              val selected = currentDestination?.hierarchy?.any { it.route == item.route } == true
+              NavigationRailItem(
+                selected = selected,
+                onClick = { navigateTo(item.route) },
+                icon = {
+                  Icon(
+                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                    contentDescription = stringResource(item.labelRes),
+                  )
+                },
+                label = { Text(stringResource(item.labelRes)) },
+                modifier = Modifier.testTag(item.testTag),
+              )
+            }
+          }
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+          NavHost(navController = navController, startDestination = ROUTE_TALK) {
+            composable(ROUTE_TALK) {
+              TalkScreen(uiState = uiState, viewModel = viewModel)
+            }
+            composable(ROUTE_PRACTICE) {
+              PracticeScreen(
+                uiState = uiState,
+                onSelectLevel = viewModel::setTutorLevel,
+                onStartScenario = { scenario ->
+                  viewModel.selectScenario(scenario, speakGreeting = true)
+                  navigateTo(ROUTE_TALK)
+                },
+              )
+            }
+            composable(ROUTE_PHRASEBOOK) {
+              PhrasebookScreen(
+                savedPhrases = savedPhrases,
+                recentHistory = recentHistory,
+                onSpeakWord = viewModel::speakWord,
+                onDeletePhrase = viewModel::deleteSavedPhrase,
+                onClearHistory = viewModel::clearHistory,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}

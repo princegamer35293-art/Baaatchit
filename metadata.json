@@ -1,0 +1,6 @@
+{
+  "name": "RoboTutor",
+  "description": "An interactive AI robot English tutor with live voice conversations, natural explanations, and guided speaking practice.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
