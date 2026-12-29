@@ -4,30 +4,51 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AiSpeechService
 import com.example.ai.GeminiTutorService
+import com.example.ai.MasteryStage
+import com.example.ai.SynthesizedAudio
 import com.example.data.ChatMessage
+import com.example.data.ChatTurnDoc
+import com.example.data.FirestoreTutorRepository
 import com.example.data.PracticeScenario
 import com.example.data.PracticeScenarios
 import com.example.data.RobotState
+import com.example.data.SavedPhraseDoc
 import com.example.data.SpeechSpeed
+import com.example.data.TutorGender
 import com.example.data.TutorLevel
 import com.example.data.TutorPreferences
-import com.example.data.TutorRepository
 import com.example.data.VoiceAccent
-import com.example.data.local.ChatHistoryEntity
-import com.example.data.local.SavedPhraseEntity
+import com.example.data.VoicePersona
 import com.example.voice.RobotVoiceEngine
+import com.example.voice.VoiceCaptureResult
+import com.google.firebase.firestore.FirebaseFirestoreException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 private const val TAG = "TutorViewModel"
+
+sealed interface CloudUiState<out T> {
+  data object Loading : CloudUiState<Nothing>
+
+  data class Success<T>(val data: T) : CloudUiState<T>
+
+  data class Error(val message: String) : CloudUiState<Nothing>
+}
 
 data class TutorUiState(
   val messages: List<ChatMessage> = emptyList(),
@@ -36,6 +57,7 @@ data class TutorUiState(
   val voiceAmplitude: Float = 0f,
   val preferences: TutorPreferences = TutorPreferences(),
   val activeScenario: PracticeScenario = PracticeScenarios.all.first(),
+  val masteryStage: MasteryStage = MasteryStage.FOUNDATION,
   val liveCallSessionActive: Boolean = false,
   val errorMessage: String? = null,
   val infoBanner: String? = null,
@@ -43,34 +65,66 @@ data class TutorUiState(
 )
 
 class TutorViewModel(
-  private val repository: TutorRepository,
+  private val repository: FirestoreTutorRepository,
   private val geminiService: GeminiTutorService,
+  private val aiSpeechService: AiSpeechService,
   private val voiceEngine: RobotVoiceEngine,
+  private val currentUserId: String,
+  private val currentDisplayName: String,
 ) : ViewModel() {
 
   private var sessionId: String = UUID.randomUUID().toString()
   private var hasMicPermission: Boolean = false
+  private var activeSpeakJob: Job? = null
+  private var historyHydrated: Boolean = false
 
   private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
   private val _isThinking = MutableStateFlow(false)
+  private val _isSynthesizingVoice = MutableStateFlow(false)
   private val _liveCallSessionActive = MutableStateFlow(false)
   private val _errorMessage = MutableStateFlow<String?>(null)
   private val _infoBanner = MutableStateFlow<String?>(null)
-  private val _preferences = MutableStateFlow(TutorPreferences())
+  private val _preferences = MutableStateFlow(TutorPreferences(displayName = currentDisplayName))
 
-  val savedPhrases: StateFlow<List<SavedPhraseEntity>> =
-    repository.savedPhrases.stateIn(
-      scope = viewModelScope,
-      started = SharingStarted.WhileSubscribed(5000),
-      initialValue = emptyList(),
-    )
+  val savedPhrasesState: StateFlow<CloudUiState<List<SavedPhraseDoc>>> =
+    repository
+      .observeSavedPhrases(currentUserId)
+      .map<List<SavedPhraseDoc>, CloudUiState<List<SavedPhraseDoc>>> { CloudUiState.Success(it) }
+      .catch { error ->
+        val firestoreError =
+          generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        val rootError = firestoreError ?: error
+        Log.w(TAG, "Error observing saved phrases", rootError)
+        emit(CloudUiState.Error(rootError.message ?: "Failed to load saved phrasebook"))
+      }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = CloudUiState.Loading,
+      )
 
-  val recentHistory: StateFlow<List<ChatHistoryEntity>> =
-    repository.recentHistory.stateIn(
-      scope = viewModelScope,
-      started = SharingStarted.WhileSubscribed(5000),
-      initialValue = emptyList(),
-    )
+  val chatHistoryState: StateFlow<CloudUiState<List<ChatTurnDoc>>> =
+    repository
+      .observeChatTurns(currentUserId)
+      .map<List<ChatTurnDoc>, CloudUiState<List<ChatTurnDoc>>> { CloudUiState.Success(it) }
+      .catch { error ->
+        val firestoreError =
+          generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        val rootError = firestoreError ?: error
+        Log.w(TAG, "Error observing chat history", rootError)
+        emit(CloudUiState.Error(rootError.message ?: "Failed to load conversation history"))
+      }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = CloudUiState.Loading,
+      )
 
   private val voiceFlow =
     combine(
@@ -87,24 +141,39 @@ class TutorViewModel(
     combine(
         _messages,
         _isThinking,
+        _isSynthesizingVoice,
         _liveCallSessionActive,
         _errorMessage,
         _infoBanner,
         _preferences,
         voiceFlow,
+        savedPhrasesState,
+        chatHistoryState,
       ) { values ->
         @Suppress("UNCHECKED_CAST")
         val msgs = values[0] as List<ChatMessage>
         val thinking = values[1] as Boolean
-        val liveCall = values[2] as Boolean
-        val err = values[3] as String?
-        val info = values[4] as String?
-        val prefs = values[5] as TutorPreferences
-        val voice = values[6] as VoiceSnapshot
+        val synthesizing = values[2] as Boolean
+        val liveCall = values[3] as Boolean
+        val err = values[4] as String?
+        val info = values[5] as String?
+        val prefs = values[6] as TutorPreferences
+        val voice = values[7] as VoiceSnapshot
+        @Suppress("UNCHECKED_CAST")
+        val phrasesState = values[8] as CloudUiState<List<SavedPhraseDoc>>
+        @Suppress("UNCHECKED_CAST")
+        val historyState = values[9] as CloudUiState<List<ChatTurnDoc>>
+
+        val savedWordsCount = (phrasesState as? CloudUiState.Success)?.data?.size ?: 0
+        val cloudUserTurns =
+          (historyState as? CloudUiState.Success)?.data?.count { it.senderRole == "user" }
+            ?: msgs.count { it.isFromUser }
+        val totalUserTurns = maxOf(cloudUserTurns, msgs.count { it.isFromUser })
+        val mastery = MasteryStage.compute(prefs.level, totalUserTurns, savedWordsCount)
 
         val robotState =
           when {
-            thinking -> RobotState.THINKING
+            thinking || synthesizing -> RobotState.THINKING
             voice.isListening -> RobotState.LISTENING
             voice.isSpeaking -> RobotState.SPEAKING
             else -> RobotState.IDLE
@@ -117,6 +186,7 @@ class TutorViewModel(
           voiceAmplitude = voice.voiceAmplitude,
           preferences = prefs,
           activeScenario = PracticeScenarios.findById(prefs.selectedScenarioId),
+          masteryStage = mastery,
           liveCallSessionActive = liveCall,
           errorMessage = err,
           infoBanner = info,
@@ -125,19 +195,75 @@ class TutorViewModel(
       }
       .stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
+        started = SharingStarted.WhileSubscribed(5000L),
         initialValue = TutorUiState(),
       )
 
   init {
     viewModelScope.launch {
-      repository.preferences.collect { prefs ->
-        val firstInit = _messages.value.isEmpty()
-        _preferences.value = prefs
-        if (firstInit) {
-          seedOpeningMessage(PracticeScenarios.findById(prefs.selectedScenarioId))
+      launch {
+        repository.ensureUserProfile(currentUserId, currentDisplayName).onFailure { err ->
+          _errorMessage.value = err.localizedMessage ?: "Failed to sync user profile."
         }
       }
+
+      // Hydrate long-term conversation memory from Firestore on launch so Nova remembers past talks
+      launch {
+        val persistedTurns =
+          try {
+            repository.observeChatTurns(currentUserId).firstOrNull().orEmpty()
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            Log.w(TAG, "Could not restore previous conversation turns", e)
+            emptyList()
+          }
+
+        if (!historyHydrated && persistedTurns.isNotEmpty() && _messages.value.size <= 1) {
+          val restored =
+            persistedTurns
+              .take(40)
+              .reversed()
+              .mapIndexed { idx, turn ->
+                ChatMessage(
+                  id = System.nanoTime() + idx,
+                  isFromUser = turn.senderRole == "user",
+                  spokenText = turn.spokenText,
+                  hinglishExplanation = turn.hinglishExplanation,
+                  grammarTip = turn.grammarTip,
+                  vocabularyWord = turn.vocabWord,
+                  vocabularyMeaning = turn.vocabMeaning,
+                  showExplanation = _preferences.value.explainInHinglish,
+                )
+              }
+          if (restored.isNotEmpty()) {
+            _messages.value = restored
+            historyHydrated = true
+          }
+        }
+      }
+
+      repository
+        .observePreferences(currentUserId)
+        .catch { error ->
+          val firestoreError =
+            generateSequence(error) { it.cause }
+              .filterIsInstance<FirebaseFirestoreException>()
+              .firstOrNull()
+          if (firestoreError == null && error is CancellationException) throw error
+          val rootError = firestoreError ?: error
+          Log.w(TAG, "Failed observing preferences", rootError)
+          _errorMessage.value = rootError.message ?: "Failed to sync tutor preferences."
+        }
+        .collect { prefs ->
+          val firstInit = _messages.value.isEmpty()
+          _preferences.value = prefs
+          if (firstInit) {
+            val scenario = PracticeScenarios.findById(prefs.selectedScenarioId)
+            seedOpeningMessage(scenario)
+            launch { aiSpeechService.prewarmSpeech(scenario.openingLine, prefs.voicePersona) }
+          }
+        }
     }
   }
 
@@ -151,6 +277,22 @@ class TutorViewModel(
           showExplanation = _preferences.value.explainInHinglish,
         )
       )
+  }
+
+  private fun currentSavedWords(): List<String> =
+    (savedPhrasesState.value as? CloudUiState.Success)
+      ?.data
+      ?.map { it.wordOrPhrase }
+      ?.filter { it.isNotBlank() }
+      .orEmpty()
+
+  private fun currentMasteryStage(prefs: TutorPreferences, msgs: List<ChatMessage>): MasteryStage {
+    val saved = currentSavedWords()
+    val cloudUserTurns =
+      (chatHistoryState.value as? CloudUiState.Success)?.data?.count { it.senderRole == "user" }
+        ?: msgs.count { it.isFromUser }
+    val totalUserTurns = maxOf(cloudUserTurns, msgs.count { it.isFromUser })
+    return MasteryStage.compute(prefs.level, totalUserTurns, saved.size)
   }
 
   fun updateMicPermission(granted: Boolean) {
@@ -169,11 +311,12 @@ class TutorViewModel(
     val next = !_liveCallSessionActive.value
     _liveCallSessionActive.value = next
     _errorMessage.value = null
+    _infoBanner.value = null
     if (next) {
       if (hasMicPermission) {
         val greeting = _messages.value.lastOrNull()?.takeIf { !it.isFromUser }?.spokenText
         if (_messages.value.size == 1 && greeting != null) {
-          speakAndMaybeListen(greeting)
+          speakWithHumanAiVoiceAsync(greeting, autoListenAfter = true)
         } else {
           startListeningInternal()
         }
@@ -181,6 +324,8 @@ class TutorViewModel(
         _liveCallSessionActive.value = false
       }
     } else {
+      activeSpeakJob?.cancel()
+      _isSynthesizingVoice.value = false
       voiceEngine.stopListening()
       voiceEngine.stopSpeaking()
     }
@@ -191,10 +336,11 @@ class TutorViewModel(
     _infoBanner.value = null
     when (uiState.value.robotState) {
       RobotState.LISTENING -> {
-        _liveCallSessionActive.value = false
-        voiceEngine.stopListening()
+        voiceEngine.finishListeningAndSend()
       }
       RobotState.SPEAKING -> {
+        activeSpeakJob?.cancel()
+        _isSynthesizingVoice.value = false
         voiceEngine.stopSpeaking()
         if (hasMicPermission) {
           startListeningInternal()
@@ -218,12 +364,16 @@ class TutorViewModel(
   private fun startListeningInternal() {
     if (!hasMicPermission) return
     val accentTag = _preferences.value.voiceAccent.recognitionTag
-    voiceEngine.startListening(
+    voiceEngine.startVoiceCapture(
       languageTag = accentTag,
-      onResult = { spokenText ->
-        sendUserMessage(spokenText, triggeredByVoice = true)
+      onResult = { capture ->
+        when (capture) {
+          is VoiceCaptureResult.AudioWav -> sendUserAudio(capture.wavBytes)
+          is VoiceCaptureResult.RecognizedText ->
+            sendUserTextTurn(capture.text, triggeredByVoice = true)
+        }
       },
-      onError = { _, friendlyMessage ->
+      onError = { friendlyMessage ->
         _liveCallSessionActive.value = false
         _infoBanner.value = friendlyMessage
       },
@@ -235,12 +385,139 @@ class TutorViewModel(
     if (trimmed.isEmpty() || _isThinking.value) return
     _errorMessage.value = null
     _infoBanner.value = null
+    activeSpeakJob?.cancel()
+    _isSynthesizingVoice.value = false
     voiceEngine.stopListening()
     voiceEngine.stopSpeaking()
-    sendUserMessage(trimmed, triggeredByVoice = false)
+    sendUserTextTurn(trimmed, triggeredByVoice = false)
   }
 
-  private fun sendUserMessage(text: String, triggeredByVoice: Boolean) {
+  private fun sendUserAudio(wavBytes: ByteArray) {
+    val currentScenario = PracticeScenarios.findById(_preferences.value.selectedScenarioId)
+    val prefs = _preferences.value
+    val placeholderMsg = ChatMessage(isFromUser = true, spokenText = "Listening to your voice…")
+    val historyBeforeUser = _messages.value
+    _messages.value = historyBeforeUser + placeholderMsg
+    _isThinking.value = true
+
+    val mastery = currentMasteryStage(prefs, historyBeforeUser)
+    val savedVocab = currentSavedWords()
+    val learnerName = prefs.displayName.ifBlank { currentDisplayName }
+
+    viewModelScope.launch {
+      var resolvedTranscript = ""
+      var earlySpeechDeferred: Deferred<SynthesizedAudio?>? = null
+      var earlySpokenText: String? = null
+
+      try {
+        val reply =
+          geminiService.generateTutorReplyFromAudio(
+            audioWavBytes = wavBytes,
+            historyMessages = historyBeforeUser,
+            scenario = currentScenario,
+            tutorLevel = prefs.level,
+            masteryStage = mastery,
+            voicePersona = prefs.voicePersona,
+            learnerName = learnerName,
+            savedVocabulary = savedVocab,
+            explainInHinglish = prefs.explainInHinglish,
+            onUserTranscriptReady = { transcript ->
+              resolvedTranscript = transcript
+              _messages.value =
+                _messages.value.map { msg ->
+                  if (msg.id == placeholderMsg.id) msg.copy(spokenText = transcript) else msg
+                }
+            },
+            onSpokenReplyReady = { spoken ->
+              earlySpokenText = spoken
+              earlySpeechDeferred = async {
+                aiSpeechService.synthesizeHumanSpeech(spoken, prefs.voicePersona, slowMode = false)
+              }
+            },
+          )
+
+        val finalTranscript =
+          reply.userTranscript.ifBlank { resolvedTranscript }.ifBlank { "Voice message" }
+
+        _messages.value =
+          _messages.value.map { msg ->
+            if (msg.id == placeholderMsg.id) msg.copy(spokenText = finalTranscript) else msg
+          }
+
+        val robotMsg =
+          ChatMessage(
+            isFromUser = false,
+            spokenText = reply.spokenReply,
+            hinglishExplanation = reply.hinglishExplanation,
+            grammarTip = reply.grammarTip,
+            vocabularyWord = reply.vocabularyWord,
+            vocabularyMeaning = reply.vocabularyMeaning,
+            showExplanation = prefs.explainInHinglish,
+          )
+
+        _messages.value = _messages.value + robotMsg
+        _isThinking.value = false
+
+        launch {
+          repository.logChatTurn(
+            userId = currentUserId,
+            sessionId = sessionId,
+            scenarioId = currentScenario.id,
+            isFromUser = true,
+            spokenText = finalTranscript,
+          )
+          repository.logChatTurn(
+            userId = currentUserId,
+            sessionId = sessionId,
+            scenarioId = currentScenario.id,
+            isFromUser = false,
+            spokenText = reply.spokenReply,
+            hinglishExplanation = reply.hinglishExplanation,
+            grammarTip = reply.grammarTip,
+            vocabWord = reply.vocabularyWord,
+            vocabMeaning = reply.vocabularyMeaning,
+          )
+        }
+
+        val shouldAutoListen =
+          hasMicPermission && (_liveCallSessionActive.value || prefs.liveCallAutoListen)
+
+        speakWithHumanAiVoiceAsync(
+          text = reply.spokenReply,
+          autoListenAfter = shouldAutoListen,
+          prestartedAudio = if (earlySpokenText == reply.spokenReply) earlySpeechDeferred else null,
+        )
+      } catch (e: TimeoutCancellationException) {
+        earlySpeechDeferred?.cancel()
+        if (resolvedTranscript.isBlank()) {
+          _messages.value = _messages.value.filterNot { it.id == placeholderMsg.id }
+        }
+        Log.e(TAG, "Audio tutor response timed out", e)
+        _isThinking.value = false
+        _liveCallSessionActive.value = false
+        _errorMessage.value =
+          "Nova took too long to respond. Check your internet connection and tap to retry."
+      } catch (e: CancellationException) {
+        earlySpeechDeferred?.cancel()
+        if (resolvedTranscript.isBlank()) {
+          _messages.value = _messages.value.filterNot { it.id == placeholderMsg.id }
+        }
+        _isThinking.value = false
+        throw e
+      } catch (e: Exception) {
+        earlySpeechDeferred?.cancel()
+        if (resolvedTranscript.isBlank()) {
+          _messages.value = _messages.value.filterNot { it.id == placeholderMsg.id }
+        }
+        Log.e(TAG, "Audio tutor response error", e)
+        _isThinking.value = false
+        _liveCallSessionActive.value = false
+        _errorMessage.value = e.localizedMessage ?: "Failed to connect to Nova AI tutor."
+      }
+    }
+  }
+
+  private fun sendUserTextTurn(text: String, triggeredByVoice: Boolean) {
     val currentScenario = PracticeScenarios.findById(_preferences.value.selectedScenarioId)
     val prefs = _preferences.value
     val userMessage = ChatMessage(isFromUser = true, spokenText = text)
@@ -248,13 +525,23 @@ class TutorViewModel(
     _messages.value = historyBeforeUser + userMessage
     _isThinking.value = true
 
+    val mastery = currentMasteryStage(prefs, historyBeforeUser)
+    val savedVocab = currentSavedWords()
+    val learnerName = prefs.displayName.ifBlank { currentDisplayName }
+
     viewModelScope.launch {
-      repository.logChatTurn(
-        sessionId = sessionId,
-        scenarioId = currentScenario.id,
-        isFromUser = true,
-        spokenText = text,
-      )
+      launch {
+        repository.logChatTurn(
+          userId = currentUserId,
+          sessionId = sessionId,
+          scenarioId = currentScenario.id,
+          isFromUser = true,
+          spokenText = text,
+        )
+      }
+
+      var earlySpeechDeferred: Deferred<SynthesizedAudio?>? = null
+      var earlySpokenText: String? = null
 
       try {
         val reply =
@@ -263,7 +550,17 @@ class TutorViewModel(
             historyMessages = historyBeforeUser,
             scenario = currentScenario,
             tutorLevel = prefs.level,
+            masteryStage = mastery,
+            voicePersona = prefs.voicePersona,
+            learnerName = learnerName,
+            savedVocabulary = savedVocab,
             explainInHinglish = prefs.explainInHinglish,
+            onSpokenReplyReady = { spoken ->
+              earlySpokenText = spoken
+              earlySpeechDeferred = async {
+                aiSpeechService.synthesizeHumanSpeech(spoken, prefs.voicePersona, slowMode = false)
+              }
+            },
           )
 
         val robotMsg =
@@ -280,37 +577,43 @@ class TutorViewModel(
         _messages.value = _messages.value + robotMsg
         _isThinking.value = false
 
-        repository.logChatTurn(
-          sessionId = sessionId,
-          scenarioId = currentScenario.id,
-          isFromUser = false,
-          spokenText = reply.spokenReply,
-          hinglishExplanation = reply.hinglishExplanation,
-          grammarTip = reply.grammarTip,
-          vocabWord = reply.vocabularyWord,
-          vocabMeaning = reply.vocabularyMeaning,
-        )
+        launch {
+          repository.logChatTurn(
+            userId = currentUserId,
+            sessionId = sessionId,
+            scenarioId = currentScenario.id,
+            isFromUser = false,
+            spokenText = reply.spokenReply,
+            hinglishExplanation = reply.hinglishExplanation,
+            grammarTip = reply.grammarTip,
+            vocabWord = reply.vocabularyWord,
+            vocabMeaning = reply.vocabularyMeaning,
+          )
+        }
 
         val shouldAutoListen =
           hasMicPermission &&
             (_liveCallSessionActive.value || (triggeredByVoice && prefs.liveCallAutoListen))
 
-        voiceEngine.speak(text = reply.spokenReply, speechRate = prefs.speechSpeed.rate) {
-          if (shouldAutoListen && _liveCallSessionActive.value) {
-            startListeningInternal()
-          }
-        }
+        speakWithHumanAiVoiceAsync(
+          text = reply.spokenReply,
+          autoListenAfter = shouldAutoListen,
+          prestartedAudio = if (earlySpokenText == reply.spokenReply) earlySpeechDeferred else null,
+        )
       } catch (e: TimeoutCancellationException) {
-        Log.e(TAG, "Gemini request timed out", e)
+        earlySpeechDeferred?.cancel()
+        Log.e(TAG, "Tutor response timed out", e)
         _isThinking.value = false
         _liveCallSessionActive.value = false
         _errorMessage.value =
           "Nova took too long to respond. Check your internet connection and tap to retry."
       } catch (e: CancellationException) {
+        earlySpeechDeferred?.cancel()
         _isThinking.value = false
         throw e
       } catch (e: Exception) {
-        Log.e(TAG, "Gemini tutor error", e)
+        earlySpeechDeferred?.cancel()
+        Log.e(TAG, "Tutor response error", e)
         _isThinking.value = false
         _liveCallSessionActive.value = false
         _errorMessage.value = e.localizedMessage ?: "Failed to connect to Nova AI tutor."
@@ -318,24 +621,81 @@ class TutorViewModel(
     }
   }
 
-  private fun speakAndMaybeListen(text: String) {
-    val speed = _preferences.value.speechSpeed.rate
-    voiceEngine.speak(text = text, speechRate = speed) {
-      if (_liveCallSessionActive.value && hasMicPermission) {
+  private fun speakWithHumanAiVoiceAsync(
+    text: String,
+    slowMode: Boolean = false,
+    autoListenAfter: Boolean = false,
+    personaOverride: VoicePersona? = null,
+    prestartedAudio: Deferred<SynthesizedAudio?>? = null,
+  ) {
+    activeSpeakJob?.cancel()
+    activeSpeakJob =
+      viewModelScope.launch {
+        speakWithHumanAiVoice(
+          text = text,
+          slowMode = slowMode,
+          autoListenAfter = autoListenAfter,
+          personaOverride = personaOverride,
+          prestartedAudio = prestartedAudio,
+        )
+      }
+  }
+
+  private suspend fun speakWithHumanAiVoice(
+    text: String,
+    slowMode: Boolean = false,
+    autoListenAfter: Boolean = false,
+    personaOverride: VoicePersona? = null,
+    prestartedAudio: Deferred<SynthesizedAudio?>? = null,
+  ) {
+    val prefs = _preferences.value
+    val speedRate = if (slowMode) 0.88f else prefs.speechSpeed.rate
+    val persona = personaOverride ?: prefs.voicePersona
+    _isSynthesizingVoice.value = true
+    val synthesized =
+      try {
+        prestartedAudio?.await()
+          ?: aiSpeechService.synthesizeHumanSpeech(text, persona, slowMode = slowMode)
+      } finally {
+        _isSynthesizingVoice.value = false
+      }
+
+    val onDone: () -> Unit = {
+      if (autoListenAfter && _liveCallSessionActive.value && hasMicPermission) {
         startListeningInternal()
       }
+    }
+
+    if (synthesized != null) {
+      voiceEngine.playAiAudio(synthesized, speechRate = speedRate, onDone = onDone)
+    } else {
+      voiceEngine.speakFallbackTts(
+        text = text,
+        speechRate = speedRate,
+        preferFemaleVoice = persona.gender == TutorGender.FEMALE,
+        onDone = onDone,
+      )
     }
   }
 
   fun replayMessage(message: ChatMessage, slowMode: Boolean = false) {
     _liveCallSessionActive.value = false
-    val rate = if (slowMode) 0.72f else _preferences.value.speechSpeed.rate
-    voiceEngine.speak(text = message.spokenText, speechRate = rate)
+    speakWithHumanAiVoiceAsync(message.spokenText, slowMode = slowMode, autoListenAfter = false)
   }
 
   fun speakWord(word: String) {
     _liveCallSessionActive.value = false
-    voiceEngine.speak(text = word, speechRate = 0.85f)
+    speakWithHumanAiVoiceAsync(word, slowMode = true, autoListenAfter = false)
+  }
+
+  fun previewVoicePersona(persona: VoicePersona) {
+    _liveCallSessionActive.value = false
+    speakWithHumanAiVoiceAsync(
+      text = "Hi there! I am ${persona.tutorName}. Let us practice natural English together today!",
+      slowMode = false,
+      autoListenAfter = false,
+      personaOverride = persona,
+    )
   }
 
   fun toggleMessageExplanation(messageId: Long) {
@@ -356,37 +716,63 @@ class TutorViewModel(
     val scenarioTitle = PracticeScenarios.findById(_preferences.value.selectedScenarioId).title
 
     viewModelScope.launch {
-      repository.savePhrase(
-        wordOrPhrase = word,
-        meaningAndExample = meaning,
-        grammarTip = message.grammarTip,
-        scenarioTitle = scenarioTitle,
-      )
-      _messages.value =
-        _messages.value.map { msg -> if (msg.id == message.id) msg.copy(isSaved = true) else msg }
-      _infoBanner.value = "Saved \"$word\" to your Phrasebook!"
+      repository
+        .savePhrase(
+          userId = currentUserId,
+          wordOrPhrase = word,
+          meaningAndExample = meaning,
+          grammarTip = message.grammarTip,
+          scenarioTitle = scenarioTitle,
+        )
+        .onSuccess {
+          _messages.value =
+            _messages.value.map { msg -> if (msg.id == message.id) msg.copy(isSaved = true) else msg }
+          _infoBanner.value = "Saved \"$word\" to your cloud Phrasebook!"
+        }
+        .onFailure { err ->
+          _errorMessage.value = err.localizedMessage ?: "Failed to save phrase."
+        }
     }
   }
 
-  fun deleteSavedPhrase(id: Long) {
-    viewModelScope.launch { repository.deletePhrase(id) }
+  fun deleteSavedPhrase(phraseId: String) {
+    viewModelScope.launch {
+      repository.deletePhrase(currentUserId, phraseId).onFailure { err ->
+        _errorMessage.value = err.localizedMessage ?: "Failed to delete saved phrase."
+      }
+    }
   }
 
   fun clearHistory() {
-    viewModelScope.launch { repository.clearHistory() }
+    viewModelScope.launch {
+      repository
+        .clearHistory(currentUserId)
+        .onSuccess {
+          seedOpeningMessage(PracticeScenarios.findById(_preferences.value.selectedScenarioId))
+        }
+        .onFailure { err ->
+          _errorMessage.value = err.localizedMessage ?: "Failed to clear conversation history."
+        }
+    }
   }
 
   fun selectScenario(scenario: PracticeScenario, speakGreeting: Boolean = true) {
+    activeSpeakJob?.cancel()
+    _isSynthesizingVoice.value = false
     voiceEngine.stopListening()
     voiceEngine.stopSpeaking()
     _liveCallSessionActive.value = false
     _errorMessage.value = null
     _infoBanner.value = null
     sessionId = UUID.randomUUID().toString()
-    viewModelScope.launch { repository.updateScenarioId(scenario.id) }
     seedOpeningMessage(scenario)
-    if (speakGreeting) {
-      voiceEngine.speak(scenario.openingLine, speechRate = _preferences.value.speechSpeed.rate)
+    viewModelScope.launch {
+      launch {
+        repository.updatePreferenceFields(currentUserId, mapOf("selectedScenarioId" to scenario.id))
+      }
+      if (speakGreeting) {
+        speakWithHumanAiVoiceAsync(scenario.openingLine, autoListenAfter = false)
+      }
     }
   }
 
@@ -396,23 +782,39 @@ class TutorViewModel(
   }
 
   fun setTutorLevel(level: TutorLevel) {
-    viewModelScope.launch { repository.updateLevel(level) }
+    viewModelScope.launch {
+      repository.updatePreferenceFields(currentUserId, mapOf("tutorLevel" to level.name))
+    }
   }
 
   fun setExplainInHinglish(enabled: Boolean) {
-    viewModelScope.launch { repository.updateExplainInHinglish(enabled) }
+    viewModelScope.launch {
+      repository.updatePreferenceFields(currentUserId, mapOf("explainInHinglish" to enabled))
+    }
   }
 
   fun setLiveAutoListen(enabled: Boolean) {
-    viewModelScope.launch { repository.updateLiveAutoListen(enabled) }
+    viewModelScope.launch {
+      repository.updatePreferenceFields(currentUserId, mapOf("liveCallAutoListen" to enabled))
+    }
   }
 
   fun setSpeechSpeed(speed: SpeechSpeed) {
-    viewModelScope.launch { repository.updateSpeechSpeed(speed) }
+    viewModelScope.launch {
+      repository.updatePreferenceFields(currentUserId, mapOf("speechSpeed" to speed.name))
+    }
   }
 
   fun setVoiceAccent(accent: VoiceAccent) {
-    viewModelScope.launch { repository.updateVoiceAccent(accent) }
+    viewModelScope.launch {
+      repository.updatePreferenceFields(currentUserId, mapOf("voiceAccent" to accent.name))
+    }
+  }
+
+  fun setVoicePersona(persona: VoicePersona) {
+    viewModelScope.launch {
+      repository.updatePreferenceFields(currentUserId, mapOf("voicePersona" to persona.apiName))
+    }
   }
 
   override fun onCleared() {
@@ -430,14 +832,24 @@ class TutorViewModel(
 
   companion object {
     fun factory(
-      repository: TutorRepository,
+      repository: FirestoreTutorRepository,
       geminiService: GeminiTutorService,
+      aiSpeechService: AiSpeechService,
       voiceEngine: RobotVoiceEngine,
+      currentUserId: String,
+      currentDisplayName: String,
     ): ViewModelProvider.Factory =
       object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-          return TutorViewModel(repository, geminiService, voiceEngine) as T
+          return TutorViewModel(
+            repository = repository,
+            geminiService = geminiService,
+            aiSpeechService = aiSpeechService,
+            voiceEngine = voiceEngine,
+            currentUserId = currentUserId,
+            currentDisplayName = currentDisplayName,
+          ) as T
         }
       }
   }

@@ -3,14 +3,17 @@ package com.example.ai
 import android.util.Log
 import com.example.data.ChatMessage
 import com.example.data.PracticeScenario
+import com.example.data.TutorGender
 import com.example.data.TutorLevel
 import com.example.data.TutorReply
+import com.example.data.VoicePersona
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseStoppedException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
@@ -25,8 +28,8 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 private const val TAG = "GeminiTutorService"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 16_000L
+private const val FALLBACK_TIMEOUT_MS = 24_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -43,69 +46,144 @@ private val TRANSIENT_SERVER_ERROR_PHRASES =
     "deadline exceeded",
   )
 
+enum class MasteryStage(val label: String, val coachGuidance: String) {
+  FOUNDATION(
+    "Step 1 • Foundation",
+    "Use warm, crystal-clear everyday English and praise every attempt while teaching 1 cleaner sentence upgrade.",
+  ),
+  CONVERSATIONAL(
+    "Step 2 • Conversational",
+    "Introduce natural daily connectors (like 'actually', 'to be honest', 'makes sense') and nudge longer confident replies.",
+  ),
+  FLUENT(
+    "Step 3 • Fluent Pro",
+    "Coach with natural idioms, phrasal verbs, and sharper native-sounding alternatives to upgrade basic phrasing.",
+  ),
+  TOP_LEVEL(
+    "Step 4 • Top-Level English",
+    "Elevate the learner to polished, persuasive, executive-grade C1/C2 English with nuanced vocabulary and natural flow.",
+  );
+
+  companion object {
+    fun compute(level: TutorLevel, totalUserTurns: Int, savedWords: Int): MasteryStage {
+      val score =
+        totalUserTurns +
+          (savedWords * 2) +
+          when (level) {
+            TutorLevel.BEGINNER -> 0
+            TutorLevel.INTERMEDIATE -> 10
+            TutorLevel.FLUENT -> 22
+          }
+      return when {
+        score >= 28 -> TOP_LEVEL
+        score >= 16 -> FLUENT
+        score >= 7 -> CONVERSATIONAL
+        else -> FOUNDATION
+      }
+    }
+  }
+}
+
 class GeminiTutorService {
   private val tutorSchema =
     Schema.obj(
       properties =
         mapOf(
+          "userTranscript" to
+            Schema.string(
+              description =
+                "Exact words the learner spoke in audio (English/Hindi/Hinglish preserved faithfully). Empty string if text input."
+            ),
           "spokenReply" to
             Schema.string(
               description =
-                "Natural, warm conversational English reply spoken aloud by Nova (1-3 crisp sentences, ending with a friendly follow-up question). Plain spoken text without markdown or emojis."
+                "Warm, human-like conversational English reply spoken aloud by Nova (1-3 natural sentences with contractions, ending with an engaging question). Plain spoken text without markdown or emojis."
             ),
           "hinglishExplanation" to
             Schema.string(
               description =
-                "Friendly explanation in Hinglish (Hindi written in Latin/English script, e.g., 'Iska matlab hai...') or simple English explaining the meaning or why a phrase is used."
+                "Concise friendly explanation in Hinglish (Hindi in Roman script) or simple English explaining how to elevate the phrase."
             ),
           "grammarTip" to
             Schema.string(
               description =
-                "Gentle, encouraging correction if the user made a grammar or phrasing mistake (e.g., 'You said: ... -> More natural: ...'). Empty string if their English was already correct."
+                "Short encouraging grammar fix or a 'Level-Up Phrasing' upgrade (e.g. 'Good -> Even better: ...'). Empty only if already top-level."
             ),
           "vocabularyWord" to
             Schema.string(
-              description =
-                "One useful English word or natural phrase from your reply worth saving to a phrasebook."
+              description = "One practical English word, phrasal verb, or high-impact expression."
             ),
           "vocabularyMeaning" to
             Schema.string(
-              description =
-                "Short meaning in simple English/Hinglish plus a 1-line example sentence for vocabularyWord."
+              description = "Brief 1-line meaning plus a crisp real-life example sentence."
             ),
         ),
       optionalProperties =
-        listOf("hinglishExplanation", "grammarTip", "vocabularyWord", "vocabularyMeaning"),
+        listOf(
+          "userTranscript",
+          "hinglishExplanation",
+          "grammarTip",
+          "vocabularyWord",
+          "vocabularyMeaning",
+        ),
     )
 
   private fun buildSystemInstruction(
     scenario: PracticeScenario,
     level: TutorLevel,
+    masteryStage: MasteryStage,
+    voicePersona: VoicePersona,
+    learnerName: String,
+    earlierMemoryDigest: String,
+    savedVocabulary: List<String>,
     explainInHinglish: Boolean,
   ): Content {
+    val tutorName = voicePersona.tutorName
+    val genderGuidance =
+      if (voicePersona.gender == TutorGender.FEMALE) {
+        "Persona Identity: You are $tutorName, a warm, empathetic female human-like English mentor (${voicePersona.toneDescription}). In Hindi/Hinglish text, naturally use feminine self-reference (e.g., 'main samjhaungi', 'bataungi', 'sikhaungi')."
+      } else {
+        "Persona Identity: You are $tutorName, a friendly, confident male human-like English mentor (${voicePersona.toneDescription}). In Hindi/Hinglish text, naturally use masculine self-reference (e.g., 'main samjhaunga', 'bataunga', 'sikhaunga')."
+      }
+
     val explanationStyle =
       if (explainInHinglish) {
-        "In 'hinglishExplanation', explain your reply or key phrase warmly in conversational Hinglish (Roman Hindi + English, e.g., 'Yahan aapne past tense use kiya...') so an Indian English learner understands effortlessly."
+        "Keep 'hinglishExplanation' crisp (1-2 short sentences) in friendly Hinglish (Roman Hindi + English) so meanings, tone, and usage click right away."
       } else {
-        "In 'hinglishExplanation', give a very simple plain-English paraphrase and usage tip."
+        "Keep 'hinglishExplanation' crisp (1-2 short sentences) in clear, simple English."
       }
+
+    val memoryBlock =
+      buildString {
+        if (learnerName.isNotBlank()) {
+          appendLine("Learner Name: $learnerName (use their name warmly on occasion).")
+        }
+        if (savedVocabulary.isNotEmpty()) {
+          appendLine(
+            "Learner's Saved Vocabulary: ${savedVocabulary.take(10).joinToString(", ")} (occasionally weave these in or praise when they use them)."
+          )
+        }
+        if (earlierMemoryDigest.isNotBlank()) {
+          appendLine("Earlier Conversation Memory Summary: $earlierMemoryDigest")
+        }
+      }.trim()
 
     val prompt =
       """
-      You are Nova, a warm, encouraging, human-like AI Robot English Tutor having a live voice conversation with a personal learner.
-      Active Practice Mode: ${scenario.title} (${scenario.systemContext})
-      Learner Level: ${level.label} (${level.description})
+      $genderGuidance
+      Goal: Remember everything the learner shares across sessions and gradually elevate them step-by-step from their current level to effortless Top-Level English.
+      Current Coaching Stage: ${masteryStage.label} — ${masteryStage.coachGuidance}
+      Active Context: ${scenario.title} (${scenario.systemContext})
+      Comfort Setting: ${level.label} (${level.description})
+      ${if (memoryBlock.isNotBlank()) "\nPersonal Memory:\n$memoryBlock" else ""}
 
-      Rules for 'spokenReply':
-      1. Speak ONLY in natural, clear spoken English appropriate for the learner's level.
-      2. Keep 'spokenReply' concise (1 to 3 short sentences) so it sounds natural when spoken aloud via Text-to-Speech. Never use markdown, bullet points, asterisks, or emojis in 'spokenReply'.
-      3. If the learner asks a question in Hindi or Hinglish (like "iska matlab kya hai" or "kaise bolu"), answer helpfully in 'spokenReply' with simple English and explain clearly in 'hinglishExplanation', then gently invite them to say a sentence in English.
-      4. Always end 'spokenReply' with a natural, engaging follow-up question or prompt to keep the live voice conversation flowing.
-
-      Rules for tutoring fields:
-      - $explanationStyle
-      - In 'grammarTip', only gently correct real mistakes with praise first; otherwise leave it as an empty string "".
-      - Pick 1 practical 'vocabularyWord' and 'vocabularyMeaning' from the conversation.
+      Conversation & Coaching Rules:
+      1. If audio is attached, listen closely to English, Indian-accented English, or Hindi/Hinglish and put their exact spoken words in 'userTranscript'. If unintelligible/silent, put "" in 'userTranscript' and kindly ask them to say it again.
+      2. Always remember facts, preferences, name, job/hobbies, and previous topics from chat history and Personal Memory—refer back naturally like a real human friend!
+      3. For 'spokenReply': speak exactly like a real, charismatic human friend & mentor (use natural openers like "Oh, I love that!", "Haha, totally fair!", "You know what,", "That makes total sense!", natural contractions like I'm, you're, let's, that's, and natural comma/pause rhythm for lifelike voice delivery). Never use markdown or emojis in 'spokenReply'. End with one engaging question.
+      4. High-Impact Coaching: Gently upgrade Indian-English literal habits (e.g. 'myself Rahul' -> 'I'm Rahul', 'revert back' -> 'get back to you') and provide 1 'Good -> Pro English' upgrade in 'grammarTip' plus 1 practical idiom/word in 'vocabularyWord' & 'vocabularyMeaning' so they reach C1/C2 fluency fast.
+      5. $explanationStyle
+      6. Keep every JSON field brief and punchy (spokenReply: 1-3 short sentences; hinglishExplanation: 1-2 short sentences; grammarTip: <= 18 words; vocabularyMeaning: <= 18 words). Never pad with extra whitespace or newlines.
       """.trimIndent()
 
     return content { text(prompt) }
@@ -116,6 +194,11 @@ class GeminiTutorService {
     level: ThinkingLevel,
     scenario: PracticeScenario,
     tutorLevel: TutorLevel,
+    masteryStage: MasteryStage,
+    voicePersona: VoicePersona,
+    learnerName: String,
+    earlierMemoryDigest: String,
+    savedVocabulary: List<String>,
     explainInHinglish: Boolean,
   ): GenerativeModel =
     Firebase.ai.generativeModel(
@@ -124,14 +207,63 @@ class GeminiTutorService {
         generationConfig {
           responseMimeType = "application/json"
           responseSchema = tutorSchema
-          maxOutputTokens = 4096
+          // 8192 shared with internal thinking tokens prevents ResponseStoppedException (MAX_TOKENS)
+          maxOutputTokens = 8192
           thinkingConfig = thinkingConfig { thinkingLevel = level }
         },
-      systemInstruction = buildSystemInstruction(scenario, tutorLevel, explainInHinglish),
+      systemInstruction =
+        buildSystemInstruction(
+          scenario = scenario,
+          level = tutorLevel,
+          masteryStage = masteryStage,
+          voicePersona = voicePersona,
+          learnerName = learnerName,
+          earlierMemoryDigest = earlierMemoryDigest,
+          savedVocabulary = savedVocabulary,
+          explainInHinglish = explainInHinglish,
+        ),
     )
 
+  private fun createPlainFallbackModel(
+    scenario: PracticeScenario,
+    tutorLevel: TutorLevel,
+    masteryStage: MasteryStage,
+    voicePersona: VoicePersona,
+    learnerName: String,
+    earlierMemoryDigest: String,
+    savedVocabulary: List<String>,
+    explainInHinglish: Boolean,
+  ): GenerativeModel {
+    val languageHint =
+      if (explainInHinglish) "English (clear and encouraging for an Indian learner)"
+      else "natural English"
+    val memoryLine =
+      listOfNotNull(
+        learnerName.takeIf { it.isNotBlank() }?.let { "Learner: $it." },
+        savedVocabulary.takeIf { it.isNotEmpty() }?.let { "Vocab: ${it.take(8).joinToString(", ")}." },
+        earlierMemoryDigest.takeIf { it.isNotBlank() }?.let { "Memory: $it" },
+      ).joinToString(" ")
+
+    val instruction =
+      """
+      You are ${voicePersona.tutorName}, a warm human-like ${voicePersona.gender.label} English tutor (${masteryStage.label}, topic: ${scenario.title}, comfort: ${tutorLevel.label}).
+      $memoryLine
+      Reply directly in 1-3 short, natural conversational sentences in $languageHint without markdown or emojis, and end with one engaging follow-up question.
+      """.trimIndent()
+
+    return Firebase.ai.generativeModel(
+      modelName = "gemini-3.5-flash-lite",
+      generationConfig =
+        generationConfig {
+          maxOutputTokens = 2048
+          thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+        },
+      systemInstruction = content { text(instruction) },
+    )
+  }
+
   private fun isTransientAiFailure(e: Exception): Boolean {
-    if (e is RequestTimeoutException || e is QuotaExceededException) {
+    if (e is RequestTimeoutException || e is QuotaExceededException || e is ResponseStoppedException) {
       return true
     }
     if (e is ServerException) {
@@ -154,14 +286,14 @@ class GeminiTutorService {
       return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
     } catch (e: TimeoutCancellationException) {
       currentCoroutineContext().ensureActive()
-      Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+      Log.w(TAG, "Fast primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
       if (!isTransientAiFailure(e)) {
         throw e
       }
-      Log.w(TAG, "Primary model hit transient error; falling back", e)
+      Log.w(TAG, "Fast primary model hit transient/token error; falling back", e)
     }
     return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
   }
@@ -171,59 +303,420 @@ class GeminiTutorService {
     historyMessages: List<ChatMessage>,
     scenario: PracticeScenario,
     tutorLevel: TutorLevel,
+    masteryStage: MasteryStage,
+    voicePersona: VoicePersona,
+    learnerName: String,
+    savedVocabulary: List<String>,
     explainInHinglish: Boolean,
+    onSpokenReplyReady: ((String) -> Unit)? = null,
   ): TutorReply {
+    val turnContent = content("user") { text(userMessage) }
+    return executeTurn(
+      turnContent = turnContent,
+      historyMessages = historyMessages,
+      scenario = scenario,
+      tutorLevel = tutorLevel,
+      masteryStage = masteryStage,
+      voicePersona = voicePersona,
+      learnerName = learnerName,
+      savedVocabulary = savedVocabulary,
+      explainInHinglish = explainInHinglish,
+      onUserTranscriptReady = null,
+      onSpokenReplyReady = onSpokenReplyReady,
+    )
+  }
+
+  suspend fun generateTutorReplyFromAudio(
+    audioWavBytes: ByteArray,
+    historyMessages: List<ChatMessage>,
+    scenario: PracticeScenario,
+    tutorLevel: TutorLevel,
+    masteryStage: MasteryStage,
+    voicePersona: VoicePersona,
+    learnerName: String,
+    savedVocabulary: List<String>,
+    explainInHinglish: Boolean,
+    onUserTranscriptReady: ((String) -> Unit)? = null,
+    onSpokenReplyReady: ((String) -> Unit)? = null,
+  ): TutorReply {
+    val turnContent =
+      content("user") {
+        inlineData(audioWavBytes, "audio/wav")
+        text(
+          "Listen to the learner's voice recording, transcribe it accurately in 'userTranscript', and reply warmly as ${voicePersona.tutorName}."
+        )
+      }
+    return executeTurn(
+      turnContent = turnContent,
+      historyMessages = historyMessages,
+      scenario = scenario,
+      tutorLevel = tutorLevel,
+      masteryStage = masteryStage,
+      voicePersona = voicePersona,
+      learnerName = learnerName,
+      savedVocabulary = savedVocabulary,
+      explainInHinglish = explainInHinglish,
+      onUserTranscriptReady = onUserTranscriptReady,
+      onSpokenReplyReady = onSpokenReplyReady,
+    )
+  }
+
+  private fun buildNormalizedHistory(
+    historyMessages: List<ChatMessage>
+  ): Pair<List<Content>, String> {
+    val validMessages = historyMessages.filter { it.spokenText.isNotBlank() }
+    val recentWindow = validMessages.takeLast(12)
+    val olderMessages =
+      if (validMessages.size > 12) validMessages.dropLast(12).takeLast(12) else emptyList()
+
+    val olderDigest =
+      olderMessages
+        .filter { it.isFromUser }
+        .joinToString(" | ") { it.spokenText.trim().take(75) }
+        .take(450)
+
+    // Normalize consecutive same-role messages and strip leading/trailing turn issues for startChat
+    val merged = mutableListOf<Pair<String, StringBuilder>>()
+    for (msg in recentWindow) {
+      val role = if (msg.isFromUser) "user" else "model"
+      val text = msg.spokenText.trim().take(280)
+      if (text.isEmpty()) continue
+      val last = merged.lastOrNull()
+      if (last != null && last.first == role) {
+        last.second.append("\n").append(text)
+      } else {
+        merged.add(role to StringBuilder(text))
+      }
+    }
+
+    // Ensure history ends on "model" (if a previous user message had no reply) before new user turn
+    if (merged.lastOrNull()?.first == "user") {
+      merged.removeAt(merged.lastIndex)
+    }
+
+    val contents = merged.map { (role, sb) -> content(role) { text(sb.toString()) } }
+    return contents to olderDigest
+  }
+
+  private suspend fun executeTurn(
+    turnContent: Content,
+    historyMessages: List<ChatMessage>,
+    scenario: PracticeScenario,
+    tutorLevel: TutorLevel,
+    masteryStage: MasteryStage,
+    voicePersona: VoicePersona,
+    learnerName: String,
+    savedVocabulary: List<String>,
+    explainInHinglish: Boolean,
+    onUserTranscriptReady: ((String) -> Unit)?,
+    onSpokenReplyReady: ((String) -> Unit)?,
+  ): TutorReply {
+    val (historyContent, olderMemoryDigest) = buildNormalizedHistory(historyMessages)
+    val clippedVocab = savedVocabulary.take(10)
+
     val primaryModel by lazy {
-      createModel("gemini-4-hydrogen", ThinkingLevel.LOW, scenario, tutorLevel, explainInHinglish)
+      createModel(
+        modelName = "gemini-3.5-flash-lite",
+        level = ThinkingLevel.MINIMAL,
+        scenario = scenario,
+        tutorLevel = tutorLevel,
+        masteryStage = masteryStage,
+        voicePersona = voicePersona,
+        learnerName = learnerName,
+        earlierMemoryDigest = olderMemoryDigest,
+        savedVocabulary = clippedVocab,
+        explainInHinglish = explainInHinglish,
+      )
     }
     val fallbackModel by lazy {
       createModel(
-        "gemini-3.5-flash-lite",
-        ThinkingLevel.MINIMAL,
-        scenario,
-        tutorLevel,
-        explainInHinglish,
+        modelName = "gemini-4-hydrogen",
+        level = ThinkingLevel.LOW,
+        scenario = scenario,
+        tutorLevel = tutorLevel,
+        masteryStage = masteryStage,
+        voicePersona = voicePersona,
+        learnerName = learnerName,
+        earlierMemoryDigest = olderMemoryDigest,
+        savedVocabulary = clippedVocab,
+        explainInHinglish = explainInHinglish,
       )
     }
 
-    val historyContent =
-      historyMessages.takeLast(14).map { msg ->
-        if (msg.isFromUser) {
-          content("user") { text(msg.spokenText) }
-        } else {
-          content("model") { text(msg.spokenText) }
-        }
-      }
+    var emittedTranscript = false
+    var emittedSpokenReply = false
+    var latestPartialBuffer = ""
+    var latestPartialTranscript = ""
 
-    val jsonString =
-      runWithFallback(primaryModel, fallbackModel) { model ->
-        val chat = model.startChat(history = historyContent)
-        val buffer = StringBuilder()
-        chat.sendMessageStream(userMessage).collect { chunk ->
+    suspend fun streamStructured(model: GenerativeModel): String {
+      emittedTranscript = false
+      emittedSpokenReply = false
+      val chat = model.startChat(history = historyContent)
+      val buffer = StringBuilder()
+      try {
+        chat.sendMessageStream(turnContent).collect { chunk ->
           val delta = chunk.text
           if (!delta.isNullOrEmpty()) {
             buffer.append(delta)
+            val snapshot = buffer.toString()
+            latestPartialBuffer = snapshot
+            if (!emittedTranscript && onUserTranscriptReady != null) {
+              val transcript = extractCompletedJsonStringField(snapshot, "userTranscript")
+              if (transcript != null) {
+                emittedTranscript = true
+                latestPartialTranscript = transcript.trim()
+                if (latestPartialTranscript.isNotBlank()) {
+                  onUserTranscriptReady(latestPartialTranscript)
+                }
+              }
+            }
+            if (!emittedSpokenReply && onSpokenReplyReady != null) {
+              val spoken = extractCompletedJsonStringField(snapshot, "spokenReply")
+              if (!spoken.isNullOrBlank()) {
+                emittedSpokenReply = true
+                onSpokenReplyReady(spoken.trim())
+              }
+            }
           }
         }
-        buffer.toString()
+        return buffer.toString()
+      } catch (e: ResponseStoppedException) {
+        // Recover partial streamed JSON fields if spokenReply already completed before stop
+        val partial = buffer.toString()
+        val recoveredSpoken = extractCompletedJsonStringField(partial, "spokenReply")
+        if (!recoveredSpoken.isNullOrBlank()) {
+          Log.w(TAG, "Recovered completed spokenReply from partial stream before MAX_TOKENS", e)
+          val partialObj = JSONObject()
+          partialObj.put(
+            "userTranscript",
+            extractCompletedJsonStringField(partial, "userTranscript").orEmpty(),
+          )
+          partialObj.put("spokenReply", recoveredSpoken.trim())
+          partialObj.put(
+            "hinglishExplanation",
+            extractCompletedJsonStringField(partial, "hinglishExplanation").orEmpty(),
+          )
+          partialObj.put(
+            "grammarTip",
+            extractCompletedJsonStringField(partial, "grammarTip").orEmpty(),
+          )
+          partialObj.put(
+            "vocabularyWord",
+            extractCompletedJsonStringField(partial, "vocabularyWord").orEmpty(),
+          )
+          partialObj.put(
+            "vocabularyMeaning",
+            extractCompletedJsonStringField(partial, "vocabularyMeaning").orEmpty(),
+          )
+          return partialObj.toString()
+        }
+        throw e
+      }
+    }
+
+    val jsonString: String =
+      try {
+        runWithFallback(primaryModel, fallbackModel) { model -> streamStructured(model) }
+      } catch (e: ResponseStoppedException) {
+        currentCoroutineContext().ensureActive()
+        Log.w(TAG, "Both structured models hit MAX_TOKENS; using plain conversational fallback", e)
+        val recovered = recoverFromPartialOrPlainFallback(
+          partialJson = latestPartialBuffer,
+          partialTranscript = latestPartialTranscript,
+          turnContent = turnContent,
+          historyContent = historyContent,
+          scenario = scenario,
+          tutorLevel = tutorLevel,
+          masteryStage = masteryStage,
+          voicePersona = voicePersona,
+          learnerName = learnerName,
+          olderMemoryDigest = olderMemoryDigest,
+          savedVocabulary = clippedVocab,
+          explainInHinglish = explainInHinglish,
+          onSpokenReplyReady = onSpokenReplyReady,
+        )
+        return recovered
       }
 
     if (jsonString.isBlank()) {
-      throw IllegalStateException("Nova returned an empty response. Please try again.")
+      throw IllegalStateException("${voicePersona.tutorName} returned an empty response. Please try again.")
     }
 
-    val json = JSONObject(jsonString)
-    val spokenReply = json.optString("spokenReply", "").trim()
-    if (spokenReply.isBlank()) {
-      throw IllegalStateException("Nova could not form a spoken reply. Please try again.")
+    return try {
+      val json = JSONObject(jsonString)
+      val spokenReply = json.optString("spokenReply", "").trim()
+      if (spokenReply.isBlank()) {
+        throw IllegalStateException("${voicePersona.tutorName} could not form a spoken reply. Please try again.")
+      }
+
+      TutorReply(
+        userTranscript = json.optString("userTranscript", "").trim(),
+        spokenReply = spokenReply,
+        hinglishExplanation = json.optString("hinglishExplanation", "").trim(),
+        grammarTip = json.optString("grammarTip", "").trim(),
+        vocabularyWord = json.optString("vocabularyWord", "").trim(),
+        vocabularyMeaning = json.optString("vocabularyMeaning", "").trim(),
+      )
+    } catch (e: org.json.JSONException) {
+      Log.w(TAG, "Malformed JSON from model; recovering via partial fields or plain fallback", e)
+      recoverFromPartialOrPlainFallback(
+        partialJson = jsonString,
+        partialTranscript = latestPartialTranscript,
+        turnContent = turnContent,
+        historyContent = historyContent,
+        scenario = scenario,
+        tutorLevel = tutorLevel,
+        masteryStage = masteryStage,
+        voicePersona = voicePersona,
+        learnerName = learnerName,
+        olderMemoryDigest = olderMemoryDigest,
+        savedVocabulary = clippedVocab,
+        explainInHinglish = explainInHinglish,
+        onSpokenReplyReady = onSpokenReplyReady,
+      )
+    }
+  }
+
+  private suspend fun recoverFromPartialOrPlainFallback(
+    partialJson: String,
+    partialTranscript: String,
+    turnContent: Content,
+    historyContent: List<Content>,
+    scenario: PracticeScenario,
+    tutorLevel: TutorLevel,
+    masteryStage: MasteryStage,
+    voicePersona: VoicePersona,
+    learnerName: String,
+    olderMemoryDigest: String,
+    savedVocabulary: List<String>,
+    explainInHinglish: Boolean,
+    onSpokenReplyReady: ((String) -> Unit)?,
+  ): TutorReply {
+    val partialSpoken = extractCompletedJsonStringField(partialJson, "spokenReply")?.trim().orEmpty()
+    if (partialSpoken.isNotBlank()) {
+      val transcript =
+        extractCompletedJsonStringField(partialJson, "userTranscript")?.trim().orEmpty()
+          .ifBlank { partialTranscript }
+      return TutorReply(
+        userTranscript = transcript,
+        spokenReply = partialSpoken,
+        hinglishExplanation =
+          extractCompletedJsonStringField(partialJson, "hinglishExplanation")?.trim().orEmpty(),
+        grammarTip = extractCompletedJsonStringField(partialJson, "grammarTip")?.trim().orEmpty(),
+        vocabularyWord =
+          extractCompletedJsonStringField(partialJson, "vocabularyWord")?.trim().orEmpty(),
+        vocabularyMeaning =
+          extractCompletedJsonStringField(partialJson, "vocabularyMeaning")?.trim().orEmpty(),
+      )
     }
 
+    val plainModel =
+      createPlainFallbackModel(
+        scenario = scenario,
+        tutorLevel = tutorLevel,
+        masteryStage = masteryStage,
+        voicePersona = voicePersona,
+        learnerName = learnerName,
+        earlierMemoryDigest = olderMemoryDigest,
+        savedVocabulary = savedVocabulary,
+        explainInHinglish = explainInHinglish,
+      )
+
+    val plainText =
+      withTimeout(FALLBACK_TIMEOUT_MS) {
+        val chat = plainModel.startChat(history = historyContent)
+        val sb = StringBuilder()
+        try {
+          chat.sendMessageStream(turnContent).collect { chunk ->
+            val delta = chunk.text
+            if (!delta.isNullOrEmpty()) {
+              sb.append(delta)
+            }
+          }
+        } catch (e: ResponseStoppedException) {
+          if (sb.isBlank()) throw e
+        }
+        sb.toString().trim()
+      }
+
+    val cleanReply =
+      plainText
+        .replace("**", "")
+        .replace("*", "")
+        .trim()
+        .ifBlank {
+          throw IllegalStateException("Nova could not form a spoken reply. Please try again.")
+        }
+
+    onSpokenReplyReady?.invoke(cleanReply)
     return TutorReply(
-      spokenReply = spokenReply,
-      hinglishExplanation = json.optString("hinglishExplanation", "").trim(),
-      grammarTip = json.optString("grammarTip", "").trim(),
-      vocabularyWord = json.optString("vocabularyWord", "").trim(),
-      vocabularyMeaning = json.optString("vocabularyMeaning", "").trim(),
+      userTranscript = partialTranscript,
+      spokenReply = cleanReply,
     )
+  }
+
+  private fun extractCompletedJsonStringField(jsonSoFar: String, fieldName: String): String? {
+    val keyToken = "\"$fieldName\""
+    val keyIndex = jsonSoFar.indexOf(keyToken)
+    if (keyIndex < 0) return null
+    var i = keyIndex + keyToken.length
+    while (i < jsonSoFar.length && (jsonSoFar[i].isWhitespace() || jsonSoFar[i] == ':')) {
+      i++
+    }
+    if (i >= jsonSoFar.length || jsonSoFar[i] != '"') return null
+    i++
+
+    val out = StringBuilder()
+    while (i < jsonSoFar.length) {
+      val ch = jsonSoFar[i]
+      if (ch == '"') {
+        return out.toString()
+      }
+      if (ch == '\\') {
+        if (i + 1 >= jsonSoFar.length) return null
+        val next = jsonSoFar[i + 1]
+        when (next) {
+          '"' -> {
+            out.append('"')
+            i += 2
+          }
+          '\\' -> {
+            out.append('\\')
+            i += 2
+          }
+          '/' -> {
+            out.append('/')
+            i += 2
+          }
+          'n' -> {
+            out.append('\n')
+            i += 2
+          }
+          'r' -> {
+            out.append('\r')
+            i += 2
+          }
+          't' -> {
+            out.append('\t')
+            i += 2
+          }
+          'u' -> {
+            if (i + 5 >= jsonSoFar.length) return null
+            val hex = jsonSoFar.substring(i + 2, i + 6)
+            val code = hex.toIntOrNull(16) ?: return null
+            out.append(code.toChar())
+            i += 6
+          }
+          else -> {
+            out.append(next)
+            i += 2
+          }
+        }
+      } else {
+        out.append(ch)
+        i++
+      }
+    }
+    return null
   }
 }

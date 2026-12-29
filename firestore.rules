@@ -1,0 +1,143 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() <= 80 &&
+             data.tutorLevel in ['BEGINNER', 'INTERMEDIATE', 'FLUENT'] &&
+             data.explainInHinglish is bool &&
+             data.liveCallAutoListen is bool &&
+             data.speechSpeed in ['SLOW', 'NATURAL', 'FAST'] &&
+             data.voiceAccent in ['INDIA', 'US'] &&
+             data.voicePersona in ['Zephyr', 'Kore', 'Puck', 'Charon'] &&
+             data.selectedScenarioId is string && data.selectedScenarioId.size() >= 1 && data.selectedScenarioId.size() <= 64;
+    }
+
+    function isValidSavedPhrase(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.wordOrPhrase is string && data.wordOrPhrase.size() >= 1 && data.wordOrPhrase.size() <= 160 &&
+             data.meaningAndExample is string && data.meaningAndExample.size() <= 600 &&
+             data.grammarTip is string && data.grammarTip.size() <= 500 &&
+             data.scenarioTitle is string && data.scenarioTitle.size() >= 1 && data.scenarioTitle.size() <= 100;
+    }
+
+    function isValidChatTurn(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 80 &&
+             data.scenarioId is string && data.scenarioId.size() >= 1 && data.scenarioId.size() <= 64 &&
+             data.senderRole in ['user', 'tutor'] &&
+             data.spokenText is string && data.spokenText.size() >= 1 && data.spokenText.size() <= 2000 &&
+             data.hinglishExplanation is string && data.hinglishExplanation.size() <= 2000 &&
+             data.grammarTip is string && data.grammarTip.size() <= 1000 &&
+             data.vocabWord is string && data.vocabWord.size() <= 160 &&
+             data.vocabMeaning is string && data.vocabMeaning.size() <= 600;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'tutorLevel', 'explainInHinglish',
+                         'liveCallAutoListen', 'speechSpeed', 'voiceAccent',
+                         'voicePersona', 'selectedScenarioId', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'tutorLevel', 'explainInHinglish',
+                         'liveCallAutoListen', 'speechSpeed', 'voiceAccent',
+                         'voicePersona', 'selectedScenarioId', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'tutorLevel', 'explainInHinglish',
+                         'liveCallAutoListen', 'speechSpeed', 'voiceAccent',
+                         'voicePersona', 'selectedScenarioId', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /saved_phrases/{phraseId} {
+        allow get: if isOwner(userId) && isValidId(phraseId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(phraseId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'wordOrPhrase', 'meaningAndExample',
+                           'grammarTip', 'scenarioTitle', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'wordOrPhrase', 'meaningAndExample',
+                           'grammarTip', 'scenarioTitle', 'createdAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isValidSavedPhrase(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(phraseId);
+      }
+
+      match /chat_turns/{turnId} {
+        allow get: if isOwner(userId) && isValidId(turnId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(turnId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'sessionId', 'scenarioId', 'senderRole',
+                           'spokenText', 'hinglishExplanation', 'grammarTip',
+                           'vocabWord', 'vocabMeaning', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'sessionId', 'scenarioId', 'senderRole',
+                           'spokenText', 'hinglishExplanation', 'grammarTip',
+                           'vocabWord', 'vocabMeaning', 'createdAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isValidChatTurn(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(turnId);
+      }
+    }
+  }
+}

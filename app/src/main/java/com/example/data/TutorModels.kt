@@ -1,5 +1,11 @@
 package com.example.data
 
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+
 enum class TutorLevel(val label: String, val description: String) {
   BEGINNER("Beginner", "Simple words, short sentences, extra Hinglish support"),
   INTERMEDIATE("Intermediate", "Everyday fluency, natural idioms, gentle grammar tips"),
@@ -7,14 +13,56 @@ enum class TutorLevel(val label: String, val description: String) {
 }
 
 enum class SpeechSpeed(val label: String, val rate: Float) {
-  SLOW("0.8x Slow", 0.80f),
-  NATURAL("1.0x Normal", 0.96f),
-  FAST("1.15x Fast", 1.14f),
+  SLOW("0.8x Slow", 0.85f),
+  NATURAL("1.0x Normal", 1.0f),
+  FAST("1.15x Fast", 1.12f),
 }
 
 enum class VoiceAccent(val label: String, val recognitionTag: String) {
   INDIA("Indian English", "en-IN"),
   US("US English", "en-US"),
+}
+
+enum class TutorGender(val label: String) {
+  FEMALE("Female"),
+  MALE("Male"),
+}
+
+enum class VoicePersona(
+  val apiName: String,
+  val label: String,
+  val tutorName: String,
+  val gender: TutorGender,
+  val toneDescription: String,
+) {
+  ZEPHYR(
+    apiName = "Zephyr",
+    label = "Nova • Bright (Female)",
+    tutorName = "Nova",
+    gender = TutorGender.FEMALE,
+    toneDescription = "Warm, natural, encouraging female voice",
+  ),
+  KORE(
+    apiName = "Kore",
+    label = "Tara • Calm (Female)",
+    tutorName = "Tara",
+    gender = TutorGender.FEMALE,
+    toneDescription = "Clear, gentle, steady female voice",
+  ),
+  PUCK(
+    apiName = "Puck",
+    label = "Aarav • Lively (Male)",
+    tutorName = "Aarav",
+    gender = TutorGender.MALE,
+    toneDescription = "Energetic, friendly, conversational male voice",
+  ),
+  CHARON(
+    apiName = "Charon",
+    label = "Kabir • Deep (Male)",
+    tutorName = "Kabir",
+    gender = TutorGender.MALE,
+    toneDescription = "Rich, composed mentor male voice",
+  ),
 }
 
 enum class RobotState {
@@ -115,6 +163,7 @@ object PracticeScenarios {
 }
 
 data class TutorReply(
+  val userTranscript: String = "",
   val spokenReply: String,
   val hinglishExplanation: String = "",
   val grammarTip: String = "",
@@ -135,10 +184,57 @@ data class ChatMessage(
 )
 
 data class TutorPreferences(
+  val displayName: String = "",
   val level: TutorLevel = TutorLevel.BEGINNER,
   val explainInHinglish: Boolean = true,
   val liveCallAutoListen: Boolean = true,
   val speechSpeed: SpeechSpeed = SpeechSpeed.NATURAL,
   val voiceAccent: VoiceAccent = VoiceAccent.INDIA,
+  val voicePersona: VoicePersona = VoicePersona.ZEPHYR,
   val selectedScenarioId: String = PracticeScenarios.all.first().id,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class UserProfileDoc(
+  @DocumentId val id: String = "",
+  val userId: String = "",
+  val displayName: String = "",
+  val tutorLevel: String = TutorLevel.BEGINNER.name,
+  val explainInHinglish: Boolean = true,
+  val liveCallAutoListen: Boolean = true,
+  val speechSpeed: String = SpeechSpeed.NATURAL.name,
+  val voiceAccent: String = VoiceAccent.INDIA.name,
+  val voicePersona: String = VoicePersona.ZEPHYR.apiName,
+  val selectedScenarioId: String = PracticeScenarios.all.first().id,
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SavedPhraseDoc(
+  @DocumentId val id: String = "",
+  val userId: String = "",
+  val wordOrPhrase: String = "",
+  val meaningAndExample: String = "",
+  val grammarTip: String = "",
+  val scenarioTitle: String = "",
+  @ServerTimestamp val createdAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ChatTurnDoc(
+  @DocumentId val id: String = "",
+  val userId: String = "",
+  val sessionId: String = "",
+  val scenarioId: String = "",
+  val senderRole: String = "tutor",
+  val spokenText: String = "",
+  val hinglishExplanation: String = "",
+  val grammarTip: String = "",
+  val vocabWord: String = "",
+  val vocabMeaning: String = "",
+  @ServerTimestamp val createdAt: Timestamp? = null,
 )

@@ -1,0 +1,99 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Personal tutor preferences and learner settings stored per authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated user UID." },
+        "displayName": { "type": "string", "description": "Learner display name." },
+        "tutorLevel": { "type": "string", "enum": ["BEGINNER", "INTERMEDIATE", "FLUENT"] },
+        "explainInHinglish": { "type": "boolean" },
+        "liveCallAutoListen": { "type": "boolean" },
+        "speechSpeed": { "type": "string", "enum": ["SLOW", "NATURAL", "FAST"] },
+        "voiceAccent": { "type": "string", "enum": ["INDIA", "US"] },
+        "voicePersona": { "type": "string", "enum": ["Zephyr", "Kore", "Puck", "Charon"] },
+        "selectedScenarioId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "tutorLevel",
+        "explainInHinglish",
+        "liveCallAutoListen",
+        "speechSpeed",
+        "voiceAccent",
+        "voicePersona",
+        "selectedScenarioId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedPhrase": {
+      "title": "SavedPhrase",
+      "description": "Vocabulary word or grammar tip saved by the learner.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "wordOrPhrase": { "type": "string" },
+        "meaningAndExample": { "type": "string" },
+        "grammarTip": { "type": "string" },
+        "scenarioTitle": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." }
+      },
+      "required": [
+        "userId",
+        "wordOrPhrase",
+        "meaningAndExample",
+        "grammarTip",
+        "scenarioTitle",
+        "createdAt"
+      ]
+    },
+    "ChatTurn": {
+      "title": "ChatTurn",
+      "description": "A single spoken or typed conversation turn between learner and Nova.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "scenarioId": { "type": "string" },
+        "senderRole": { "type": "string", "enum": ["user", "tutor"] },
+        "spokenText": { "type": "string" },
+        "hinglishExplanation": { "type": "string" },
+        "grammarTip": { "type": "string" },
+        "vocabWord": { "type": "string" },
+        "vocabMeaning": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." }
+      },
+      "required": [
+        "userId",
+        "sessionId",
+        "scenarioId",
+        "senderRole",
+        "spokenText",
+        "hinglishExplanation",
+        "grammarTip",
+        "vocabWord",
+        "vocabMeaning",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile and RoboTutor preferences document."
+    },
+    "/users/{userId}/saved_phrases/{phraseId}": {
+      "schema": { "$ref": "#/entities/SavedPhrase" },
+      "description": "User's personal English phrasebook and saved grammar tips."
+    },
+    "/users/{userId}/chat_turns/{turnId}": {
+      "schema": { "$ref": "#/entities/ChatTurn" },
+      "description": "User's synced conversation log with Nova."
+    }
+  }
+}

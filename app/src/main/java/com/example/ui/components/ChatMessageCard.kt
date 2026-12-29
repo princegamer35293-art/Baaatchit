@@ -1,7 +1,16 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -25,8 +35,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -35,11 +51,14 @@ import com.example.data.ChatMessage
 @Composable
 fun ChatMessageCard(
   message: ChatMessage,
+  tutorName: String = "Nova",
   onReplay: (Boolean) -> Unit,
   onToggleExplain: () -> Unit,
   onSaveWord: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val haptic = LocalHapticFeedback.current
+
   if (message.isFromUser) {
     Row(
       modifier = modifier.fillMaxWidth(),
@@ -55,19 +74,39 @@ fun ChatMessageCard(
             bottomEnd = 20.dp,
           ),
         color = MaterialTheme.colorScheme.secondaryContainer,
+        border =
+          BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f),
+          ),
+        tonalElevation = 2.dp,
       ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-          Text(
-            text = "You",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f),
-          )
-          Spacer(modifier = Modifier.height(2.dp))
-          Text(
-            text = message.spokenText,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-          )
+        Box(
+          modifier =
+            Modifier.background(
+              Brush.linearGradient(
+                listOf(
+                  MaterialTheme.colorScheme.secondaryContainer,
+                  MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                )
+              )
+            )
+              .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+          Column {
+            Text(
+              text = "YOU",
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+              text = message.spokenText,
+              style = MaterialTheme.typography.bodyLarge,
+              color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+          }
         }
       }
     }
@@ -77,7 +116,7 @@ fun ChatMessageCard(
       horizontalArrangement = Arrangement.Start,
     ) {
       Surface(
-        modifier = Modifier.widthIn(max = 340.dp),
+        modifier = Modifier.widthIn(max = 344.dp),
         shape =
           RoundedCornerShape(
             topStart = 6.dp,
@@ -86,22 +125,33 @@ fun ChatMessageCard(
             bottomEnd = 20.dp,
           ),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 3.dp,
+        border =
+          BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+          ),
+        tonalElevation = 4.dp,
       ) {
         Column(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp)) {
           Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            Text(
-              text = "NOVA",
-              style = MaterialTheme.typography.labelSmall,
-              fontWeight = FontWeight.Bold,
-              color = MaterialTheme.colorScheme.primary,
-            )
+            Surface(
+              shape = RoundedCornerShape(999.dp),
+              color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+            ) {
+              Text(
+                text = tutorName.uppercase(),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+              )
+            }
           }
 
-          Spacer(modifier = Modifier.height(4.dp))
+          Spacer(modifier = Modifier.height(6.dp))
 
           Text(
             text = message.spokenText,
@@ -113,7 +163,12 @@ fun ChatMessageCard(
             Spacer(modifier = Modifier.height(10.dp))
             Surface(
               shape = MaterialTheme.shapes.small,
-              color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.78f),
+              color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.80f),
+              border =
+                BorderStroke(
+                  0.8.dp,
+                  MaterialTheme.colorScheme.tertiary.copy(alpha = 0.30f),
+                ),
             ) {
               Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
@@ -165,7 +220,7 @@ fun ChatMessageCard(
             Spacer(modifier = Modifier.height(8.dp))
             Surface(
               shape = MaterialTheme.shapes.small,
-              color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+              color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
             ) {
               Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
                 Text(
@@ -192,7 +247,10 @@ fun ChatMessageCard(
             verticalAlignment = Alignment.CenterVertically,
           ) {
             IconButton(
-              onClick = { onReplay(false) },
+              onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onReplay(false)
+              },
               modifier = Modifier.testTag("replay_button_${message.id}"),
             ) {
               Icon(
@@ -204,7 +262,10 @@ fun ChatMessageCard(
             }
 
             IconButton(
-              onClick = { onReplay(true) },
+              onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onReplay(true)
+              },
               modifier = Modifier.testTag("slow_replay_button_${message.id}"),
             ) {
               Icon(
@@ -217,7 +278,10 @@ fun ChatMessageCard(
 
             if (message.hinglishExplanation.isNotBlank()) {
               IconButton(
-                onClick = onToggleExplain,
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  onToggleExplain()
+                },
                 modifier = Modifier.testTag("explain_button_${message.id}"),
               ) {
                 Icon(
@@ -234,7 +298,10 @@ fun ChatMessageCard(
             Spacer(modifier = Modifier.weight(1f))
 
             IconButton(
-              onClick = onSaveWord,
+              onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onSaveWord()
+              },
               modifier = Modifier.testTag("save_word_button_${message.id}"),
             ) {
               Icon(
@@ -248,6 +315,92 @@ fun ChatMessageCard(
                 modifier = Modifier.size(20.dp),
               )
             }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun ThinkingIndicatorBubble(
+  tutorName: String,
+  modifier: Modifier = Modifier,
+) {
+  val transition = rememberInfiniteTransition(label = "thinking_dots")
+  val dot0 by
+    transition.animateFloat(
+      initialValue = 0f,
+      targetValue = -5f,
+      animationSpec =
+        infiniteRepeatable(
+          animation = tween(420, easing = FastOutSlowInEasing),
+          repeatMode = RepeatMode.Reverse,
+        ),
+      label = "dot0",
+    )
+  val dot1 by
+    transition.animateFloat(
+      initialValue = 0f,
+      targetValue = -5f,
+      animationSpec =
+        infiniteRepeatable(
+          animation = tween(420, delayMillis = 140, easing = FastOutSlowInEasing),
+          repeatMode = RepeatMode.Reverse,
+        ),
+      label = "dot1",
+    )
+  val dot2 by
+    transition.animateFloat(
+      initialValue = 0f,
+      targetValue = -5f,
+      animationSpec =
+        infiniteRepeatable(
+          animation = tween(420, delayMillis = 280, easing = FastOutSlowInEasing),
+          repeatMode = RepeatMode.Reverse,
+        ),
+      label = "dot2",
+    )
+
+  Row(
+    modifier = modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.Start,
+  ) {
+    Surface(
+      shape =
+        RoundedCornerShape(
+          topStart = 6.dp,
+          topEnd = 18.dp,
+          bottomStart = 18.dp,
+          bottomEnd = 18.dp,
+        ),
+      color = MaterialTheme.colorScheme.surface,
+      border =
+        BorderStroke(
+          1.dp,
+          MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f),
+        ),
+      tonalElevation = 4.dp,
+    ) {
+      Row(
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Text(
+          text = "$tutorName is thinking",
+          style = MaterialTheme.typography.labelLarge,
+          color = MaterialTheme.colorScheme.tertiary,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+          listOf(dot0, dot1, dot2).forEach { dy ->
+            Box(
+              modifier =
+                Modifier.size(7.dp)
+                  .graphicsLayer { translationY = dy.dp.toPx() }
+                  .clip(CircleShape)
+                  .background(MaterialTheme.colorScheme.tertiary)
+            )
           }
         }
       }

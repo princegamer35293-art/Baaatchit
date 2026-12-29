@@ -3,7 +3,6 @@
     <string name="tutor_name">Nova</string>
     <string name="tutor_subtitle">AI Robot English Tutor</string>
     <string name="nav_talk">Talk</string>
-    <string name="nav_practice">Practice</string>
     <string name="nav_saved">Phrasebook</string>
     <string name="status_idle">Ready to talk</string>
     <string name="status_listening">Listening to you…</string>

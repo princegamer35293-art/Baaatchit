@@ -12,10 +12,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.RecordVoiceOver
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material3.Icon
@@ -27,9 +25,18 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -43,14 +50,16 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.configureAppCheck
+import com.example.auth.AuthScreen
 import com.example.ui.TutorViewModel
 import com.example.ui.screens.PhrasebookScreen
-import com.example.ui.screens.PracticeScreen
 import com.example.ui.screens.TalkScreen
 import com.example.ui.theme.RoboTutorTheme
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 
 const val ROUTE_TALK = "talk"
-const val ROUTE_PRACTICE = "practice"
 const val ROUTE_PHRASEBOOK = "phrasebook"
 
 private data class NavDestinationItem(
@@ -69,13 +78,6 @@ private val NAV_ITEMS =
       selectedIcon = Icons.Filled.RecordVoiceOver,
       unselectedIcon = Icons.Outlined.RecordVoiceOver,
       testTag = "nav_talk",
-    ),
-    NavDestinationItem(
-      route = ROUTE_PRACTICE,
-      labelRes = R.string.nav_practice,
-      selectedIcon = Icons.Filled.AutoAwesome,
-      unselectedIcon = Icons.Outlined.AutoAwesome,
-      testTag = "nav_practice",
     ),
     NavDestinationItem(
       route = ROUTE_PHRASEBOOK,
@@ -99,17 +101,43 @@ class MainActivity : ComponentActivity() {
 
     setContent {
       RoboTutorTheme {
-        val tutorViewModel: TutorViewModel =
-          viewModel(
-            factory =
-              TutorViewModel.factory(
-                repository = container.repository,
-                geminiService = container.geminiTutorService,
-                voiceEngine = container.voiceEngine,
-              )
-          )
-        RoboTutorAppShell(viewModel = tutorViewModel)
+        AppContent(container = container)
       }
+    }
+  }
+}
+
+@Composable
+fun AppContent(container: RoboTutorContainer) {
+  var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+
+  DisposableEffect(Unit) {
+    val listener = FirebaseAuth.AuthStateListener { auth -> currentUser = auth.currentUser }
+    Firebase.auth.addAuthStateListener(listener)
+    onDispose { Firebase.auth.removeAuthStateListener(listener) }
+  }
+
+  val user = currentUser
+  if (user == null) {
+    AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+  } else {
+    val uid = user.uid
+    val displayName = user.displayName.orEmpty()
+    key(uid) {
+      val tutorViewModel: TutorViewModel =
+        viewModel(
+          key = uid,
+          factory =
+            TutorViewModel.factory(
+              repository = container.repository,
+              geminiService = container.geminiTutorService,
+              aiSpeechService = container.aiSpeechService,
+              voiceEngine = container.voiceEngine,
+              currentUserId = uid,
+              currentDisplayName = displayName,
+            ),
+        )
+      RoboTutorAppShell(viewModel = tutorViewModel)
     }
   }
 }
@@ -121,8 +149,8 @@ fun RoboTutorAppShell(viewModel: TutorViewModel) {
   val currentDestination = navBackStackEntry?.destination
 
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-  val savedPhrases by viewModel.savedPhrases.collectAsStateWithLifecycle()
-  val recentHistory by viewModel.recentHistory.collectAsStateWithLifecycle()
+  val savedPhrasesState by viewModel.savedPhrasesState.collectAsStateWithLifecycle()
+  val chatHistoryState by viewModel.chatHistoryState.collectAsStateWithLifecycle()
 
   fun navigateTo(route: String) {
     navController.navigate(route) {
@@ -134,13 +162,17 @@ fun RoboTutorAppShell(viewModel: TutorViewModel) {
 
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     val useRail = maxWidth >= 600.dp
+    val glowPrimary = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f)
+    val glowSecondary = MaterialTheme.colorScheme.secondary.copy(alpha = 0.07f)
 
     Scaffold(
       contentWindowInsets = WindowInsets.safeDrawing,
       containerColor = MaterialTheme.colorScheme.background,
       bottomBar = {
         if (!useRail) {
-          NavigationBar {
+          NavigationBar(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.96f),
+          ) {
             NAV_ITEMS.forEach { item ->
               val selected = currentDestination?.hierarchy?.any { it.route == item.route } == true
               NavigationBarItem(
@@ -160,9 +192,37 @@ fun RoboTutorAppShell(viewModel: TutorViewModel) {
         }
       },
     ) { innerPadding ->
-      Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+      Row(
+        modifier =
+          Modifier.fillMaxSize()
+            .drawBehind {
+              drawCircle(
+                brush =
+                  Brush.radialGradient(
+                    colors = listOf(glowPrimary, Color.Transparent),
+                    center = Offset(size.width * 0.22f, size.height * 0.14f),
+                    radius = size.maxDimension * 0.52f,
+                  ),
+                radius = size.maxDimension * 0.52f,
+                center = Offset(size.width * 0.22f, size.height * 0.14f),
+              )
+              drawCircle(
+                brush =
+                  Brush.radialGradient(
+                    colors = listOf(glowSecondary, Color.Transparent),
+                    center = Offset(size.width * 0.84f, size.height * 0.72f),
+                    radius = size.maxDimension * 0.48f,
+                  ),
+                radius = size.maxDimension * 0.48f,
+                center = Offset(size.width * 0.84f, size.height * 0.72f),
+              )
+            }
+            .padding(innerPadding),
+      ) {
         if (useRail) {
-          NavigationRail {
+          NavigationRail(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.96f),
+          ) {
             NAV_ITEMS.forEach { item ->
               val selected = currentDestination?.hierarchy?.any { it.route == item.route } == true
               NavigationRailItem(
@@ -186,23 +246,14 @@ fun RoboTutorAppShell(viewModel: TutorViewModel) {
             composable(ROUTE_TALK) {
               TalkScreen(uiState = uiState, viewModel = viewModel)
             }
-            composable(ROUTE_PRACTICE) {
-              PracticeScreen(
-                uiState = uiState,
-                onSelectLevel = viewModel::setTutorLevel,
-                onStartScenario = { scenario ->
-                  viewModel.selectScenario(scenario, speakGreeting = true)
-                  navigateTo(ROUTE_TALK)
-                },
-              )
-            }
             composable(ROUTE_PHRASEBOOK) {
               PhrasebookScreen(
-                savedPhrases = savedPhrases,
-                recentHistory = recentHistory,
+                savedPhrasesState = savedPhrasesState,
+                chatHistoryState = chatHistoryState,
                 onSpeakWord = viewModel::speakWord,
                 onDeletePhrase = viewModel::deleteSavedPhrase,
                 onClearHistory = viewModel::clearHistory,
+                tutorName = uiState.preferences.voicePersona.tutorName,
               )
             }
           }
