@@ -95,7 +95,7 @@ jobs:
 
       - name: Build Debug APK
         run: |
-          GRADLE_ARGS="--stacktrace --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs=-Xmx3g"
+          GRADLE_ARGS="--console=plain --no-daemon --no-configuration-cache --no-build-cache -Dorg.gradle.workers.max=2 -Dorg.gradle.jvmargs=-Xmx3g"
           if [ -x ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             ./gradlew :app:assembleDebug $GRADLE_ARGS
           else
@@ -111,7 +111,7 @@ jobs:
 
       - name: Run unit tests
         run: |
-          GRADLE_ARGS="--stacktrace --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs=-Xmx3g"
+          GRADLE_ARGS="--console=plain --no-daemon --no-configuration-cache --no-build-cache -Dorg.gradle.workers.max=2 -Dorg.gradle.jvmargs=-Xmx3g"
           if [ -x ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             ./gradlew :app:testDebugUnitTest $GRADLE_ARGS
           else
@@ -126,7 +126,7 @@ jobs:
         run: |
           if [ -n "${UPLOAD_KEYSTORE_BASE64:-}" ] && [ -n "${STORE_PASSWORD:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
             echo "$UPLOAD_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > my-upload-key.jks
-            ./gradlew :app:assembleRelease --stacktrace --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx3g"
+            ./gradlew :app:assembleRelease --console=plain --no-daemon --no-configuration-cache --no-build-cache -Dorg.gradle.workers.max=2 -Dorg.gradle.jvmargs="-Xmx3g"
             echo "HAS_RELEASE_APK=true" >> "$GITHUB_ENV"
           else
             echo "Release signing secrets not set; skipping release APK."
