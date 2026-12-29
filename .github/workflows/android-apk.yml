@@ -30,8 +30,15 @@ jobs:
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_DIR" >> "$GITHUB_ENV"
 
           mkdir -p "$ANDROID_SDK_DIR/licenses"
-          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee" > "$ANDROID_SDK_DIR/licenses/android-sdk-license"
-          printf "\n84831b9409646a918e30573bab4c9c91346d8abd" > "$ANDROID_SDK_DIR/licenses/android-sdk-preview-license"
+          for hash in \
+            "24333f8a63b6825ea9c5514f83c2829b004d1fee" \
+            "d56f5187479451eabf01fb78af6dfcb131a6481e" \
+            "8933bad161af4178b1185d1a37fbf41ea5269c55"; do
+            grep -qxF "$hash" "$ANDROID_SDK_DIR/licenses/android-sdk-license" 2>/dev/null \
+              || printf "\n%s\n" "$hash" >> "$ANDROID_SDK_DIR/licenses/android-sdk-license"
+          done
+          grep -qxF "84831b9409646a918e30573bab4c9c91346d8abd" "$ANDROID_SDK_DIR/licenses/android-sdk-preview-license" 2>/dev/null \
+            || printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" >> "$ANDROID_SDK_DIR/licenses/android-sdk-preview-license"
 
           SDKMANAGER_BIN=""
           for candidate in \
@@ -48,13 +55,21 @@ jobs:
             echo "$(dirname "$SDKMANAGER_BIN")" >> "$GITHUB_PATH"
             echo "$ANDROID_SDK_DIR/platform-tools" >> "$GITHUB_PATH"
             yes | "$SDKMANAGER_BIN" --sdk_root="$ANDROID_SDK_DIR" --licenses > /dev/null || true
-            "$SDKMANAGER_BIN" --sdk_root="$ANDROID_SDK_DIR" "platforms;android-37" "build-tools;37.0.0" "platform-tools" \
+            "$SDKMANAGER_BIN" --sdk_root="$ANDROID_SDK_DIR" "platforms;android-37.0" "build-tools;37.0.0" "platform-tools" \
+              || "$SDKMANAGER_BIN" --sdk_root="$ANDROID_SDK_DIR" --channel=3 "platforms;android-37.0" "build-tools;37.0.0" "platform-tools" \
+              || "$SDKMANAGER_BIN" --sdk_root="$ANDROID_SDK_DIR" "platforms;android-37" "build-tools;37.0.0" "platform-tools" \
               || "$SDKMANAGER_BIN" --sdk_root="$ANDROID_SDK_DIR" --channel=3 "platforms;android-37" "build-tools;37.0.0" "platform-tools" \
               || "$SDKMANAGER_BIN" --sdk_root="$ANDROID_SDK_DIR" "platform-tools" \
               || true
+            yes | "$SDKMANAGER_BIN" --sdk_root="$ANDROID_SDK_DIR" --licenses > /dev/null || true
           else
             echo "Warning: sdkmanager not found; relying on Gradle auto-download."
           fi
+
+          echo "Installed platforms:"
+          ls -la "$ANDROID_SDK_DIR/platforms" || true
+          echo "Installed build-tools:"
+          ls -la "$ANDROID_SDK_DIR/build-tools" || true
 
       - name: Prepare signing keystore & environment
         run: |
@@ -80,10 +95,11 @@ jobs:
 
       - name: Build Debug APK
         run: |
+          GRADLE_ARGS="--stacktrace --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs=-Xmx3g"
           if [ -x ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
-            ./gradlew :app:assembleDebug --stacktrace --no-daemon
+            ./gradlew :app:assembleDebug $GRADLE_ARGS
           else
-            gradle :app:assembleDebug --stacktrace --no-daemon
+            gradle :app:assembleDebug $GRADLE_ARGS
           fi
 
       - name: Upload Debug APK artifact
@@ -95,10 +111,11 @@ jobs:
 
       - name: Run unit tests
         run: |
+          GRADLE_ARGS="--stacktrace --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs=-Xmx3g"
           if [ -x ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
-            ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon
+            ./gradlew :app:testDebugUnitTest $GRADLE_ARGS
           else
-            gradle :app:testDebugUnitTest --stacktrace --no-daemon
+            gradle :app:testDebugUnitTest $GRADLE_ARGS
           fi
 
       - name: Build Signed Release APK (when keystore secrets are configured)
@@ -109,7 +126,7 @@ jobs:
         run: |
           if [ -n "${UPLOAD_KEYSTORE_BASE64:-}" ] && [ -n "${STORE_PASSWORD:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
             echo "$UPLOAD_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > my-upload-key.jks
-            ./gradlew :app:assembleRelease --stacktrace --no-daemon
+            ./gradlew :app:assembleRelease --stacktrace --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx3g"
             echo "HAS_RELEASE_APK=true" >> "$GITHUB_ENV"
           else
             echo "Release signing secrets not set; skipping release APK."
